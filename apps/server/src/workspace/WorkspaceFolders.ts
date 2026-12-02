@@ -16,6 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -78,6 +79,12 @@ export class WorkspaceFolders extends Context.Service<
 >()("t3/workspace/WorkspaceFolders") {}
 
 const DETECTION_CONCURRENCY = 8;
+// Repository wrappers hold a handful of checkouts; folders this wide or named for app data and
+// state are not looked into, since probing each entry floods the libuv threadpool.
+const NESTED_SCAN_MAX_ENTRIES = 500;
+const UNSCANNED_FOLDER_NAMES = new Set(["data", "state"]);
+// Every agent turn asks for its folders several times; one walk serves a burst of them.
+const DISCOVERY_TTL = "2 seconds";
 // What `ProjectTrackedFolder.name` allows.
 const FOLDER_NAME_MAX = 128;
 const boundedName = (name: string) => {
@@ -189,10 +196,12 @@ const folderProbes = Effect.gen(function* () {
     fileSystem.readDirectory(folder).pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
       Effect.map((names) =>
-        names
-          .filter((name) => !name.startsWith(".") && name !== "node_modules")
-          .toSorted()
-          .map((name) => path.join(folder, name)),
+        names.length > NESTED_SCAN_MAX_ENTRIES
+          ? []
+          : names
+              .filter((name) => !name.startsWith(".") && name !== "node_modules")
+              .toSorted()
+              .map((name) => path.join(folder, name)),
       ),
     );
 
@@ -259,7 +268,9 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       const folderPath = path.join(root, name);
       return Effect.gen(function* () {
         if (yield* ownsHistory(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
-        if (yield* exists(path.join(folderPath, ".git"))) return [];
+        if (UNSCANNED_FOLDER_NAMES.has(name) || (yield* exists(path.join(folderPath, ".git")))) {
+          return [];
+        }
         const nested = yield* Effect.filter(yield* childFolders(folderPath), ownsHistory, {
           concurrency: DETECTION_CONCURRENCY,
         });
@@ -435,13 +446,21 @@ const make = Effect.gen(function* () {
 
   const classifyAll = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
     Effect.forEach(folders, classify, { concurrency: DETECTION_CONCURRENCY });
+  const discovered = yield* Cache.make({
+    capacity: 256,
+    timeToLive: DISCOVERY_TTL,
+    lookup: (workspaceRoot: string) =>
+      discoverFolders(workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+  });
   const foldersOf = (project: {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
-    projectFolders(project).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    Cache.get(discovered, project.workspaceRoot).pipe(
+      Effect.map((found) => mergeProjectFolders(found, project.trackedFolders)),
     );
 
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule

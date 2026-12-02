@@ -17,6 +17,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -326,6 +327,50 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             directoryPath,
           ).toEqual(except);
         }
+      }),
+    );
+
+    it.effect("asks git about a wide folder within its first batch of children", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ git: true });
+        yield* writeTextFile(cwd, ".gitignore", "dist/\n");
+        yield* Effect.forEach(
+          Array.from({ length: 1001 }, (_, index) => `dist/pkg-${index}.js`),
+          (relativePath) => writeTextFile(cwd, relativePath),
+          { concurrency: 32, discard: true },
+        );
+        yield* git(cwd, ["add", "-f", "dist/pkg-0.js"]);
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const checks: Array<number> = [];
+        const counting = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            ...vcsProcess,
+            run: (input) => {
+              if (input.args.includes("check-ignore")) {
+                checks.push((input.stdin ?? "").split("\0").length - 1);
+              }
+              return vcsProcess.run(input);
+            },
+          }),
+        );
+
+        const { entries } = yield* WorkspaceEntries.WorkspaceEntries.use((workspaceEntries) =>
+          workspaceEntries.list({ cwd, directoryPath: "dist" }),
+        ).pipe(
+          Effect.provide(
+            Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+              Layer.provide(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer),
+              Layer.provide(counting),
+              Layer.provide(WorkspacePaths.layer),
+            ),
+          ),
+        );
+
+        expect(checks).toEqual([1001, 1]);
+        expect(
+          entries.filter((entry) => entry.ignored !== true).map((entry) => entry.path),
+        ).toEqual(["dist/pkg-0.js"]);
       }),
     );
 

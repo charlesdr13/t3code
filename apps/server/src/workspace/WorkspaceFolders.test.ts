@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -224,7 +225,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }).pipe(Effect.provide(layerFor())),
   );
 
-  it.effect("finds the repositories inside a project folder from disk each time", () =>
+  it.effect("finds the repositories inside a project folder from disk after a short wait", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -269,12 +270,54 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         ]);
         yield* fileSystem.makeDirectory(path.join(repository("web"), ".git"), { recursive: true });
         yield* fileSystem.remove(repository("api"), { recursive: true });
+        // Within the window, the earlier walk answers.
+        assert.deepEqual(yield* listed, [
+          ["docs", path.join(workspaceRoot, "docs")],
+          ["api", repository("api")],
+          ["Outside", outside],
+        ]);
+        yield* TestClock.adjust("2 seconds");
         assert.deepEqual(yield* listed, [
           ["docs", path.join(workspaceRoot, "docs")],
           ["web", repository("web")],
           ["Outside", outside],
         ]);
       }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders })));
+    }),
+  );
+
+  it.effect("does not look for repositories inside data, state or very wide folders", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      for (const folder of ["data/app/.git", "state/app/.git", "src/api/.git", "wide/web/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+      yield* Effect.forEach(
+        Array.from({ length: 500 }, (_, index) => path.join(workspaceRoot, "wide", `f${index}`)),
+        (file) => fileSystem.writeFileString(file, ""),
+        { discard: true },
+      );
+      const probed: Array<string> = [];
+      const counting = FileSystem.FileSystem.of({
+        ...fileSystem,
+        readDirectory: (target, options) => {
+          probed.push(target);
+          return fileSystem.readDirectory(target, options);
+        },
+      });
+
+      const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, counting),
+      );
+
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(workspaceRoot, "src", "api")],
+      );
+      assert.notInclude(probed, path.join(workspaceRoot, "data"));
+      assert.notInclude(probed, path.join(workspaceRoot, "state"));
     }),
   );
 

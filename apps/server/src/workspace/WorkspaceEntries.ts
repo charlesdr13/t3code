@@ -565,28 +565,31 @@ export const make = Effect.gen(function* () {
           gitPrefix = `${gitRoot}/`;
         }
         const directoryGitPath = target.relativePath.slice(gitPrefix.length);
-        // Check ignored folders once to avoid child index lookups; exit 0 guarantees no tracked descendants.
-        // Symlinks and glob characters still need per-child checks.
-        if (
+        // The folder rides along with the first batch: git reports it ignored only when it has no
+        // tracked descendants, so then no other child needs a lookup. Symlinks and glob characters
+        // still need per-child checks.
+        const checksDirectory =
           entries.length > IGNORE_CHECK_CHUNK_SIZE &&
           directoryGitPath !== "" &&
           !throughSymlink &&
-          !/[*?[\\]/.test(directoryGitPath) &&
-          (yield* checkIgnore([target.relativePath]))?.exitCode === 0
-        ) {
-          return {
-            entries: entries.map((entry) => ({ ...entry, ignored: true })),
-            truncated: false,
-          };
-        }
+          !/[*?[\\]/.test(directoryGitPath);
         const ignored = new Set<string>();
         for (let offset = 0; offset < entries.length; offset += IGNORE_CHECK_CHUNK_SIZE) {
+          const chunk = entries
+            .slice(offset, offset + IGNORE_CHECK_CHUNK_SIZE)
+            .map((entry) => entry.path);
           const result = yield* checkIgnore(
-            entries.slice(offset, offset + IGNORE_CHECK_CHUNK_SIZE).map((entry) => entry.path),
+            checksDirectory && offset === 0 ? [target.relativePath, ...chunk] : chunk,
           );
           if (!result || (result.exitCode !== 0 && result.exitCode !== 1)) break;
           for (const ignoredPath of result.stdout.split("\0")) {
             ignored.add(gitPrefix + ignoredPath.replace(/^\.\//, ""));
+          }
+          if (checksDirectory && ignored.has(target.relativePath)) {
+            return {
+              entries: entries.map((entry) => ({ ...entry, ignored: true })),
+              truncated: false,
+            };
           }
         }
         return {

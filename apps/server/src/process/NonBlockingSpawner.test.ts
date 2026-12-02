@@ -142,6 +142,40 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("checks only the PATH entry that held the command when it runs again", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      for (const directory of ["a", "b", "c", "bin"]) {
+        yield* fileSystem.makeDirectory(`${root}/${directory}`);
+      }
+      yield* fileSystem.writeFileString(`${root}/bin/tool`, "#!/bin/sh\necho ran\n");
+      yield* fileSystem.chmod(`${root}/bin/tool`, 0o755);
+      const tool = ChildProcess.make("tool", [], {
+        env: { PATH: `${root}/a:${root}/b:${root}/c:${root}/bin` },
+      });
+      using access = vi.spyOn(NodeFSP, "access");
+      const checked = Effect.gen(function* () {
+        access.mockClear();
+        const result = yield* outcome(tool).pipe(Effect.provide(wrapped));
+        return { result, checked: access.mock.calls.map(([target]) => String(target)) };
+      });
+
+      expect(yield* checked).toEqual({
+        result: { output: "ran\n" },
+        checked: ["a", "b", "c", "bin"].map((directory) => `${root}/${directory}/tool`),
+      });
+      expect(yield* checked).toEqual({
+        result: { output: "ran\n" },
+        checked: [`${root}/bin/tool`],
+      });
+      yield* fileSystem.remove(`${root}/bin/tool`);
+      expect((yield* checked).result).toEqual(
+        yield* outcome(tool).pipe(Effect.provide(NodeServices.layer)),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("checks at most two paths at once, however many directories hang", () =>
     Effect.gen(function* () {
       const allArrived = yield* Deferred.make<void>();

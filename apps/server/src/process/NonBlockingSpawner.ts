@@ -23,6 +23,10 @@ const CHECK_LIMIT = 2;
 const directoryTails = new Map<string, Promise<unknown>>();
 const waiting: Array<() => void> = [];
 let running = 0;
+// The PATH candidate that last passed for a search, keyed by every candidate it tried. `env`
+// still runs its own search, so a cached hit only has to prove the command is still there.
+const lastFound = new Map<string, string>();
+const LAST_FOUND_MAX = 256;
 
 const access = async (path: string, mode: number) => {
   if (running < CHECK_LIMIT) running++;
@@ -114,17 +118,25 @@ const findExecutable = Effect.fnUntraced(function* (
     : (childPath(command.options) ?? DEFAULT_PATH)
         .split(":")
         .map((entry) => `${fromCwd(entry || ".")}/${command.command}`);
+  const checkCandidate = (candidate: string) =>
+    check(candidate.slice(0, candidate.lastIndexOf("/")) || "/", candidate, NodeFS.constants.X_OK);
+  // Any other errno is left for `env` to report through its exit code.
+  const passes = (error: NodeJS.ErrnoException | undefined) =>
+    error === undefined || (error.code !== "ENOENT" && error.code !== "EACCES");
+  const key = candidates.join("\0");
+  const cached = lastFound.get(key);
+  if (cached !== undefined && passes(yield* checkCandidate(cached))) return;
   let denied = false;
   for (const candidate of candidates) {
-    const error = yield* check(
-      candidate.slice(0, candidate.lastIndexOf("/")) || "/",
-      candidate,
-      NodeFS.constants.X_OK,
-    );
-    // Any other errno is left for `env` to report through its exit code.
-    if (error === undefined || (error.code !== "ENOENT" && error.code !== "EACCES")) return;
-    denied ||= error.code === "EACCES";
+    const error = yield* checkCandidate(candidate);
+    if (passes(error)) {
+      if (lastFound.size >= LAST_FOUND_MAX) lastFound.clear();
+      lastFound.set(key, candidate);
+      return;
+    }
+    denied ||= error?.code === "EACCES";
   }
+  lastFound.delete(key);
   return yield* spawnFailure(command, denied ? "EACCES" : "ENOENT");
 });
 
