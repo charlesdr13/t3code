@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  schedule:
+    - cron: "12 22 * * *" # 5pm US Eastern: Windows/macOS jobs, once a day
   workflow_dispatch:
   pull_request:
   push:
@@ -15,6 +17,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  daily-gate:
+    # Windows/macOS run once a day (22:12 UTC = 5pm US Eastern) on main's latest commit, once per commit.
+    if: github.event_name == 'schedule'
+    runs-on: boat
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      fresh: ${{ steps.g.outputs.fresh }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wf=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY"/}; wf=${wf%@*}
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=schedule&per_page=100" \
+            -q "[.workflow_runs[] | select(.path == \"$wf\" and .id != $GITHUB_RUN_ID)] | length")
+          echo "earlier daily runs of $GITHUB_SHA: $n"
+          echo "fresh=$([ "$n" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   # Skips jobs a pull request cannot affect: a web change does not run the
   # server shards, a server change does not run the mobile tests, and the macOS
   # lint (~6.7x a Linux minute) runs only for native mobile sources.
@@ -23,6 +45,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: boat
     timeout-minutes: 5
     outputs:
@@ -61,6 +84,7 @@ jobs:
   # file, docs included. The `Check` job at the end of this file passes only
   # when every other job passes or was skipped by `changes`.
   lint:
+    if: ${{ github.event_name != 'schedule' }}
     permissions:
       contents: read
       id-token: write
@@ -121,12 +145,12 @@ jobs:
         run: vp check
 
   build:
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && (!cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false')) }}
     permissions:
       contents: read
       id-token: write
     name: Build and Typecheck
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
     runs-on: boat-large
     timeout-minutes: 10
     steps:
@@ -283,12 +307,12 @@ jobs:
   # dependency layers. The concurrency limit stays at the default 4 so peak load
   # per runner is unchanged.
   test:
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && (!cancelled() && needs.changes.outputs.test != 'false') }}
     permissions:
       contents: read
       id-token: write
     name: Test
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
     runs-on: boat-large
     timeout-minutes: 10
     steps:
@@ -373,12 +397,12 @@ jobs:
   # file, not by Chromium, so a second runner (and Vite server) halves the job
   # that gated every run. release.yml mirrors this test, test_web, and test_server split.
   test_web:
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && (!cancelled() && needs.changes.outputs.test_web != 'false') }}
     permissions:
       contents: read
       id-token: write
     name: Test Web ${{ matrix.shard }}
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
     runs-on: boat-large
     timeout-minutes: 10
     strategy:
@@ -437,6 +461,7 @@ jobs:
   # The shards are the longest jobs, so they gate themselves instead of waiting
   # ~15s for `changes`: a shard the change cannot affect stops after checkout.
   test_server:
+    if: ${{ github.event_name != 'schedule' }}
     permissions:
       contents: read
       id-token: write
@@ -570,7 +595,7 @@ jobs:
   rust:
     name: Rust
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: ${{ github.event_name != 'schedule' && (!cancelled() && needs.changes.outputs.rust != 'false') }}
     runs-on: boat
     timeout-minutes: 10
     steps:
@@ -603,8 +628,8 @@ jobs:
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
-    needs: changes
-    if: ${{ github.event_name != 'pull_request' && !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
+    needs: [changes, daily-gate]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.daily-gate.outputs.fresh == 'true') && (needs.changes.outputs.mobile_native != 'false') }}
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -632,12 +657,12 @@ jobs:
         run: vp run lint:mobile
 
   release_smoke:
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && (!cancelled() && needs.changes.outputs.release_smoke != 'false') }}
     permissions:
       contents: read
       id-token: write
     name: Release Smoke
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
     runs-on: boat-large
     timeout-minutes: 15
     steps:
@@ -665,19 +690,17 @@ jobs:
   # branch protection, so a cancelled run must still produce a failing check.
   check:
     name: Check
-    if: ${{ always() }}
     needs:
-      [
-        changes,
-        lint,
-        build,
-        test,
-        test_web,
-        test_server,
-        rust,
-        mobile_native_static_analysis,
-        release_smoke,
-      ]
+      - changes
+      - lint
+      - build
+      - test
+      - test_web
+      - test_server
+      - rust
+      - mobile_native_static_analysis
+      - release_smoke
+    if: ${{ github.event_name != 'schedule' && (always()) }}
     runs-on: boat
     timeout-minutes: 5
     steps:
