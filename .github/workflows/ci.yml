@@ -711,14 +711,14 @@ jobs:
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job may skip only when `changes` said every gate it represents was
           # not needed. Gates are keyed by job name, except merged Build and the
-          # macOS lint.
+          # macOS lint, which runs only from the daily schedule or a manual run.
           echo "$RESULTS" | jq -e --arg event "$GITHUB_EVENT_NAME" '.changes.outputs as $gates
             | {build: ["build", "typecheck", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"
                   and ((($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))
-                    or ($event == "pull_request" and .key == "mobile_native_static_analysis"))))' > /dev/null
+                    or ($event != "workflow_dispatch" and .key == "mobile_native_static_analysis"))))' > /dev/null
 
       # thread-transfer-report.yml reads this artifact after CI, so a run whose
       # server tests ran must have produced it.
