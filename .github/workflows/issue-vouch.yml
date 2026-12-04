@@ -21,7 +21,7 @@ concurrency:
 jobs:
   label:
     name: Label issues by author trust
-    runs-on: ubuntu-24.04
+    runs-on: boat
     permissions:
       contents: read
       issues: write

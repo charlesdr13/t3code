@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   stale:
-    runs-on: ubuntu-latest
+    runs-on: boat
     permissions:
       actions: write
       issues: write
