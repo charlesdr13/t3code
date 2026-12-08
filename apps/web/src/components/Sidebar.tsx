@@ -185,6 +185,8 @@ import {
 import {
   applySidebarThreadDrop,
   filterSidebarV2VisibleThreads,
+  groupAgentThreads,
+  resolveThreadLastVisitedAt,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
   buildBulkTitleRegenerationContextMenuItem,
@@ -290,6 +292,7 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { SidebarAgentsSection } from "./sidebar/SidebarAgentsSection";
 
 function sameSidebarProviderEntries(
   left: ReadonlyMap<string, SidebarProviderEntry>,
@@ -1009,7 +1012,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const orchestratorModeEnabled = useClientSettings((settings) => settings.orchestratorModeEnabled);
+  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  // Orchestrator mode borrows the folder grouping without touching the stored setting.
+  const boringSidebarEnabled =
+    useClientSettings((settings) => settings.boringSidebarEnabled) || orchestratorModeEnabled;
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
@@ -3815,6 +3822,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </ul>
               </SortableContext>
             </DndContext>
+          ) : null}
+          {orchestratorModeEnabled && !isSearchingThreads ? (
+            <SidebarAgentsSection
+              groups={groupAgentThreads(
+                [...pinnedThreads, ...activeThreads, ...workingThreads].map((thread) => ({
+                  ...thread,
+                  lastVisitedAt: resolveThreadLastVisitedAt(
+                    thread.lastVisitedAt,
+                    localLastVisitedAtById[
+                      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+                    ],
+                  ),
+                })),
+              )}
+              projectName={(thread) =>
+                projectDisplayNameByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? ""
+              }
+              selectedKey={routeRowThreadKey}
+              onOpen={navigateToThread}
+            />
           ) : null}
         </SidebarGroup>
       </SidebarContent>

@@ -11,6 +11,8 @@ import { useEffect, useState } from "react";
 import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
+import { ComposerHandleContext, useComposerHandleContext } from "../composerHandleContext";
+import { cn } from "~/lib/utils";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -58,11 +60,16 @@ export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: 
 export function ThreadRouteView({
   target,
   background = false,
+  pane,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  /** Orchestrator pane: sized to its slot; a standby pane stays visible but stands down and never redirects. */
+  pane?: { standby: boolean };
 }) {
   const navigate = useNavigate();
+  const standby = pane?.standby === true;
+  const inheritedComposerHandle = useComposerHandleContext();
   const draftId = target.kind === "draft" ? target.draftId : null;
   const draftSession = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
@@ -156,11 +163,19 @@ export function ThreadRouteView({
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
-      if (environmentHasAnyThreads && !background) {
+      if (environmentHasAnyThreads && !background && !standby) {
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, environmentHasAnyThreads, navigate, renderState, target]);
+  }, [
+    background,
+    bootstrapComplete,
+    environmentHasAnyThreads,
+    navigate,
+    renderState,
+    standby,
+    target,
+  ]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
@@ -236,13 +251,18 @@ export function ThreadRouteView({
 
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      className={cn(
+        "min-h-0 overflow-hidden overscroll-y-none",
+        pane ? "h-full" : "h-svh md:h-dvh",
+      )}
       inert={background}
     >
-      <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      <BackgroundThreadContext value={background || standby}>
+        <ComposerHandleContext value={standby ? null : inheritedComposerHandle}>
+          <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+        </ComposerHandleContext>
       </BackgroundThreadContext>
-      {background ? null : redirect}
+      {background || standby ? null : redirect}
     </SidebarInset>
   );
 }

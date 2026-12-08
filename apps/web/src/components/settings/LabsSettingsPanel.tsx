@@ -39,6 +39,7 @@ export function LabsSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection id="beta" title={gt("Beta")}>
         <BoringSidebarRow />
+        <OrchestratorModeRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
         <LinkedEnvironmentsRow />
@@ -79,6 +80,31 @@ function BoringSidebarRow() {
         </div>
       ) : null}
     </SettingsRow>
+  );
+}
+
+function OrchestratorModeRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("orchestrator-mode")}
+      devicePreference
+      description={gt(
+        "Tabs of up to two threads side by side, with project folders and an Agents section (Done, Working, Idle) in the sidebar.",
+      )}
+      control={
+        <Switch
+          checked={settings.orchestratorModeEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ orchestratorModeEnabled: Boolean(checked) })
+          }
+          aria-label={gt("Orchestrator mode")}
+        />
+      }
+    />
   );
 }
 

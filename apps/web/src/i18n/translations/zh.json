@@ -13057,5 +13057,17 @@
   "95435f0b59cb2193": "音频预览",
   "4a12506938295127": "请先输入{field}。",
   "5807c08e225c6b3d": "下载",
-  "0d50b5bfe7151ece": "无法下载文件"
+  "0d50b5bfe7151ece": "无法下载文件",
+  "4d1f68ef069c7a0b": "New tab",
+  "4ed6dbf3219e30dd": "Orchestrator tabs",
+  "c6f37eba6c3ba655": "Tab name",
+  "ea00bd2f2176f9a6": "Close pane {n}",
+  "d0eaa36b92b01d20": "Split",
+  "4227ee25edca1566": "Open a thread from the sidebar to fill this pane.",
+  "6838e6b52124b98f": "Tabs of up to two threads side by side, with project folders and an Agents section (Done, Working, Idle) in the sidebar.",
+  "a1b3e42457b0029d": "Orchestrator mode",
+  "caef78c07d55df77": "beta agents sidebar done working idle tabs panes",
+  "38880d245731f21b": "Done",
+  "ff9b7a1f1ee0aa85": "Working",
+  "871ac85c41d32174": "Idle"
 }
