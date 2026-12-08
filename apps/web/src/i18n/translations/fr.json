@@ -23182,5 +23182,8 @@
   "cae9a2562d292fb2": "Supprimé lorsque vous vous déconnectez de T3 Connect ou changez de compte.",
   "d26940b4c84bc412": "Impossible d’associer directement",
   "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
-  "7fb949a3145125c8": "Association…"
+  "7fb949a3145125c8": "Association…",
+  "4a597557f4e2eb2c": ["CPU ", ["percent"], "%"],
+  "1344c4b954e923db": ["RAM ", ["used"], " / ", ["total"]],
+  "31dad2533e11d533": ["Swap ", ["used"], " / ", ["total"]]
 }

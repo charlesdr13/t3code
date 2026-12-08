@@ -22785,5 +22785,8 @@
   "cae9a2562d292fb2": "Removed when you sign out of T3 Connect or switch accounts.",
   "d26940b4c84bc412": "Could not pair directly",
   "cf60d69dc03bf548": "This route changed or was removed while pairing.",
-  "7fb949a3145125c8": "Pairing…"
+  "7fb949a3145125c8": "Pairing…",
+  "4a597557f4e2eb2c": ["CPU ", ["percent"], "%"],
+  "1344c4b954e923db": ["RAM ", ["used"], " / ", ["total"]],
+  "31dad2533e11d533": ["Swap ", ["used"], " / ", ["total"]]
 }

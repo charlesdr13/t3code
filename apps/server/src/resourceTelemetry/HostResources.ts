@@ -141,6 +141,19 @@ function darwinAvailableMemory(output: string): number | null {
   return Number.isSafeInteger(available) && Number(pageSize) > 0 ? available : null;
 }
 
+/** `sysctl -n vm.swapusage`, such as `total = 2048.00M  used = 1024.50M  free = 1023.50M`. */
+export function parseDarwinSwap(
+  output: string,
+): { readonly total: number; readonly free: number } | null {
+  const bytes = (key: string) => {
+    const match = new RegExp(`\\b${key} = (\\d+(?:\\.\\d+)?)([KMGT])`).exec(output);
+    return match ? Math.round(Number(match[1]) * 1024 ** ("KMGT".indexOf(match[2]!) + 1)) : null;
+  };
+  const total = bytes("total");
+  const free = bytes("free");
+  return total === null || free === null ? null : { total, free: Math.min(total, free) };
+}
+
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
 function psiAverage(text: string, kind: "some" | "full", window: "avg10" | "avg60"): number | null {
   const value = new RegExp(`^${kind} .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(text)?.[1];
@@ -1128,18 +1141,33 @@ const make = Effect.fn("makeHostResources")(function* () {
     let totalMemoryBytes = NodeOS.totalmem();
     // On Windows libuv returns GlobalMemoryStatusEx.ullAvailPhys, including standby memory.
     let availableMemoryBytes = NodeOS.freemem();
+    let swap: { readonly total: number; readonly free: number } | null = null;
     if (platform === "linux") {
       const meminfo = yield* readFile("/proc/meminfo");
       const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
       if (available) availableMemoryBytes = Number(available) * 1024;
+      const swapTotal = /^SwapTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+      const swapFree = /^SwapFree:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+      if (swapTotal && swapFree) {
+        swap = {
+          total: Number(swapTotal) * 1024,
+          free: Math.min(Number(swapTotal), Number(swapFree)) * 1024,
+        };
+      }
     } else if (platform === "darwin") {
-      const output = yield* spawner
-        .string(ChildProcess.make("/usr/bin/vm_stat", [], { stdin: "ignore", stderr: "ignore" }))
-        .pipe(
-          Effect.timeout("1 second"),
-          Effect.orElseSucceed(() => ""),
-        );
-      availableMemoryBytes = darwinAvailableMemory(output) ?? availableMemoryBytes;
+      const run = (command: string, args: ReadonlyArray<string>) =>
+        spawner
+          .string(ChildProcess.make(command, args, { stdin: "ignore", stderr: "ignore" }))
+          .pipe(
+            Effect.timeout("1 second"),
+            Effect.orElseSucceed(() => ""),
+          );
+      const [vmStat, swapUsage] = yield* Effect.all(
+        [run("/usr/bin/vm_stat", []), run("/usr/sbin/sysctl", ["-n", "vm.swapusage"])],
+        { concurrency: "unbounded" },
+      );
+      availableMemoryBytes = darwinAvailableMemory(vmStat) ?? availableMemoryBytes;
+      swap = parseDarwinSwap(swapUsage);
     }
     // Agents in a slice outside the server's cgroup use host memory, not the server's memory.max.
     const agents = cgroup ? yield* agentScope.controlGroups : undefined;
@@ -1173,6 +1201,8 @@ const make = Effect.fn("makeHostResources")(function* () {
       totalMemoryBytes,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
+      swapTotalBytes: swap?.total ?? null,
+      swapFreeBytes: swap?.free ?? null,
       ...(disks.length > 0 ? { disks } : {}),
     };
   });
