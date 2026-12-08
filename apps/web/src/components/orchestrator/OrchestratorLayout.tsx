@@ -30,9 +30,14 @@ function useFocusAction() {
     const { tabs, activeTabId } = useOrchestratorTabsStore.getState();
     const tab = tabs.find((candidate) => candidate.id === activeTabId);
     const ref = tab?.panes[tab.focusedPane]?.ref;
+    // replace: tab and pane moves are not history, so Back never lands on a "/" that empties a pane.
     void (ref
-      ? navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) })
-      : navigate({ to: "/" }));
+      ? navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(ref),
+          replace: true,
+        })
+      : navigate({ to: "/", replace: true }));
   };
 }
 
@@ -86,12 +91,19 @@ function TabStrip({ activeTab }: { activeTab: OrchestratorTab | undefined }) {
                   aria-label={gt("Tab name")}
                   defaultValue={tab.name ?? ""}
                   className="w-28 bg-transparent outline-none"
-                  onBlur={() => setRenamingId(null)}
+                  onBlur={(event) => {
+                    renameTab(tab.id, event.currentTarget.value);
+                    setRenamingId(null);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       renameTab(tab.id, event.currentTarget.value);
                       setRenamingId(null);
-                    } else if (event.key === "Escape") setRenamingId(null);
+                    } else if (event.key === "Escape") {
+                      // Restore the name first, so the blur on unmount saves nothing new.
+                      event.currentTarget.value = tab.name ?? "";
+                      setRenamingId(null);
+                    }
                   }}
                 />
               ) : (
@@ -113,7 +125,7 @@ function TabStrip({ activeTab }: { activeTab: OrchestratorTab | undefined }) {
                     <TabLabel tab={tab} />
                   </span>
                   <span className="text-xs text-muted-foreground tabular-nums">
-                    {tab.panes.filter(Boolean).length}
+                    {tab.panes.filter((pane) => pane.ref).length}
                   </span>
                   {busy(tab) ? (
                     <span
@@ -200,17 +212,18 @@ export function OrchestratorLayout({
   const routeRef = target?.kind === "server" ? target.threadRef : null;
   const routeKey = routeRef && scopedThreadKey(routeRef);
 
-  // Mirrors the route into the tab store before paint: the first tab, sidebar opens filling the
-  // focused pane (or focusing the pane that has it), and "/" emptying the focused pane.
-  const noTarget = target === null;
+  // Mirrors the route into the tab store before paint: the first tab, and sidebar opens filling the
+  // focused pane (or switching to the pane that has it). "/" changes nothing: the focused pane just
+  // renders empty, so Back onto "/" never loses a thread and Forward brings it back.
+  // Closing the last tab at "/" leaves the route unchanged, so this re-runs the effect.
+  const noTabs = store.tabs.length === 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the route is the source of truth for the focused pane
   useLayoutEffect(() => {
     const state = useOrchestratorTabsStore.getState();
     const ref = routeKey === null ? null : parseScopedThreadKey(routeKey);
-    if (state.tabs.length === 0) state.ensureTab(ref);
+    if (noTabs) state.ensureTab(ref);
     else if (ref) state.openThread(ref);
-    else if (noTarget && !background) state.clearFocusedPane();
-  }, [background, noTarget, routeKey]);
+  }, [noTabs, routeKey]);
 
   const activeTab = store.tabs.find((tab) => tab.id === store.activeTabId);
   const panes = activeTab?.panes ?? [];

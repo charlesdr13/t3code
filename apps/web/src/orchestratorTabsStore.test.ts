@@ -45,6 +45,19 @@ describe("orchestratorTabsStore", () => {
     expect(refs()).toEqual([ref("c"), ref("b")]);
   });
 
+  it("switches to the tab that already holds a thread instead of copying it", () => {
+    store().ensureTab(ref("a"));
+    store().addTab(null);
+    store().openThread(ref("b"));
+    const [first, second] = store().tabs;
+    store().openThread(ref("a"));
+    expect(store().activeTabId).toBe(first!.id);
+    expect(store().tabs[1]!.panes.map((pane) => pane.ref)).toEqual([ref("b")]);
+    store().openThread(ref("b"));
+    expect(store().activeTabId).toBe(second!.id);
+    expect(refs()).toEqual([ref("a")]);
+  });
+
   it("adds, renames and closes tabs and panes", () => {
     store().ensureTab(ref("a"));
     store().addTab(ref("b"));
@@ -75,12 +88,6 @@ describe("orchestratorTabsStore", () => {
     expect(ids()).toEqual([first, second]);
     store().closePane(tab0().id, 0);
     expect(ids()).toEqual([second]);
-  });
-
-  it("empties the focused pane when the route goes to /", () => {
-    store().ensureTab(ref("a"));
-    store().clearFocusedPane();
-    expect(refs()).toEqual([null]);
   });
 
   it("round-trips through persisted storage and caps panes on load", async () => {

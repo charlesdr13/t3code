@@ -38,8 +38,6 @@ interface OrchestratorTabsState extends OrchestratorTabsData {
   setActiveTab: (tabId: string) => void;
   /** Adds an empty second pane and focuses it. No-op at the limit. */
   splitTab: (tabId: string) => void;
-  /** Route is "/": nothing is open, so the focused pane of the active tab is empty. */
-  clearFocusedPane: () => void;
   /** Closing the last pane closes the tab. */
   closePane: (tabId: string, index: number) => void;
   focusPane: (tabId: string, index: number) => void;
@@ -77,11 +75,10 @@ export function migratePersistedOrchestratorTabs(persisted: unknown): Orchestrat
   for (const raw of Array.isArray(candidate.tabs) ? candidate.tabs : []) {
     const tab = raw as Partial<OrchestratorTab> | null;
     if (!tab || typeof tab.id !== "string" || !Array.isArray(tab.panes)) continue;
-    const panes = tab.panes.slice(0, MAX_PANES_PER_TAB).map((pane): OrchestratorPane => {
-      // A bare ref is the shape before panes had ids.
-      const ref = isRef(pane) ? pane : isRef(pane?.ref) ? pane.ref : null;
-      return { id: typeof pane?.id === "string" ? pane.id : newPane(null).id, ref };
-    });
+    const panes = tab.panes.slice(0, MAX_PANES_PER_TAB).map((pane): OrchestratorPane => ({
+      id: typeof pane?.id === "string" ? pane.id : newPane(null).id,
+      ref: isRef(pane?.ref) ? pane.ref : null,
+    }));
     if (panes.length === 0) continue;
     const focused = Number.isInteger(tab.focusedPane) ? (tab.focusedPane as number) : 0;
     tabs.push({
@@ -148,17 +145,6 @@ export const useOrchestratorTabsStore = create<OrchestratorTabsState>()(
               : { ...tab, panes: [...tab.panes, newPane(null)], focusedPane: tab.panes.length },
           ),
         ),
-      clearFocusedPane: () =>
-        set((state) => {
-          const active = state.tabs.find((tab) => tab.id === state.activeTabId);
-          if (!active || active.panes[active.focusedPane]?.ref == null) return state;
-          return mapTab(state, active.id, (tab) => ({
-            ...tab,
-            panes: tab.panes.map((pane, i) =>
-              i === tab.focusedPane ? { ...pane, ref: null } : pane,
-            ),
-          }));
-        }),
       closePane: (tabId, index) =>
         set((state) => {
           const tab = state.tabs.find((candidate) => candidate.id === tabId);
@@ -186,6 +172,17 @@ export const useOrchestratorTabsStore = create<OrchestratorTabsState>()(
         set((state) => {
           const active = state.tabs.find((tab) => tab.id === state.activeTabId);
           if (!active) return state;
+          // Back/Forward or the sidebar landing on a thread another tab holds switches to that tab.
+          const holder = active.panes.some((pane) => sameThread(pane.ref, ref))
+            ? active
+            : state.tabs.find((tab) => tab.panes.some((pane) => sameThread(pane.ref, ref)));
+          if (holder && holder !== active) {
+            const index = holder.panes.findIndex((pane) => sameThread(pane.ref, ref));
+            return {
+              ...mapTab(state, holder.id, (tab) => ({ ...tab, focusedPane: index })),
+              activeTabId: holder.id,
+            };
+          }
           const existing = active.panes.findIndex((pane) => sameThread(pane.ref, ref));
           return mapTab(state, active.id, (tab) => ({
             ...tab,

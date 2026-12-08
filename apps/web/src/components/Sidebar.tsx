@@ -1013,7 +1013,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   });
   const orchestratorModeEnabled = useClientSettings((settings) => settings.orchestratorModeEnabled);
-  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  // Only the Agents section reads this; with the mode off, thread visits do not re-render the sidebar.
+  const localLastVisitedAtById = useUiStateStore((state) =>
+    orchestratorModeEnabled ? state.threadLastVisitedAtById : undefined,
+  );
   // Orchestrator mode borrows the folder grouping without touching the stored setting.
   const boringSidebarEnabled =
     useClientSettings((settings) => settings.boringSidebarEnabled) || orchestratorModeEnabled;
@@ -3830,7 +3833,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ...thread,
                   lastVisitedAt: resolveThreadLastVisitedAt(
                     thread.lastVisitedAt,
-                    localLastVisitedAtById[
+                    localLastVisitedAtById?.[
                       scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
                     ],
                   ),

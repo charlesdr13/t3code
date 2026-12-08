@@ -76,15 +76,24 @@ Evidence comes from the live run (agent-browser at 2560x1558 against the real T3
 
 - [x] **R1** — Settings switch: switch "Orchestrator mode" appears in Settings > Labs and toggles checked=false to true live; schema and patch fields are in packages/contracts/src/settings.ts; search entry is `orchestrator-mode`.
 - [x] **R2** — Setting off is unchanged: live with the setting off, tablists=0, no Agents section, one chat column; _chat.tsx falls through to the original ThreadRouteView branch.
-- [x] **R3** — Tabs: the tab strip shows live; tabs persist under `t3code:orchestrator-tabs:v1`. After a reload, 2 columns and the same route come back. Rename works by double-click, F2 or Enter. Missing threads are cleared through the route going to "/" instead of the shell-list drop, which the review found drops threads that still exist.
+- [x] **R3** — Tabs: the tab strip shows live; tabs persist under `t3code:orchestrator-tabs:v1`. After a reload, 2 columns and the same route come back. Rename works by double-click, F2 or Enter. A missing thread in the focused pane shows the empty-pane hint (T3 sends the route to "/"); the shell-list drop was removed because it dropped threads that still exist. "/" no longer empties the store, so Back onto "/" keeps the thread and Forward brings it back (live). A missing thread in a standby pane still shows T3's missing view (deferred).
 - [x] **R4** — Max 2 panes: the store caps panes in split and on rehydrate (merge). The review's repro ("expected 3 to be less than or equal to 2") is now a passing store test. Live: Split adds a pane, the Agents row fills it, "Close pane 1" leaves the other pane as a 1-pane tab.
 - [x] **R5** — Focused pane: live, clicking right, left, then right keeps both DOM trees (sameNode0/1 true) and the left scroll at 400. The URL and the window title follow the focused pane ("budget-app / Dispatch test: 4 parallel checks - T3"). The standby pane uses BackgroundThreadContext plus ComposerHandleContext null, and paste and snapshot focus stand down in it.
 - [x] **R6** — Sidebar Agents: live, project folders show with boring sidebar off; Agents shows "Done 3" and "Idle 4" with rows "project · title", age and glyph. `groupAgentThreads` has a unit test.
 - [x] **R7** — Polish: only existing tokens and components; the house Spinner (motion-safe); a motion-safe `starting:` fade on panes, tabs and Agents groups. Corner controls sit inside each pane (`[contain:layout]`); live, elementFromPoint on Split hits Split. Every string goes through gt(); 12 new catalog keys are added without reordering.
-- [x] **R8** — Tests: 7 tab-store tests (limit, add/close/rename, open rule, storage round-trip with rehydrate, stable pane ids) plus the grouping test pass; green as stated above, with no new failures.
+- [x] **R8** — Tests: 7 tab-store tests (limit, add/close/rename, open rule, storage round-trip with rehydrate, stable pane ids) plus the grouping test pass, and since review 2 a cross-tab test (a thread another tab holds switches to that tab instead of being copied). Web unit 8075 passed / 9 failed (the same 9 as main), typecheck rc=0, fmt and lint clean.
 
 Deferred:
 
 - A route-level render test for no-remount (no harness exists; proved live instead).
 - Non-English catalogs carry English text for the 12 new keys, as `i18n:generate` does; translate later.
 - The plain-T3 index landing page isn't shown at "/" in orchestrator mode; the pane placeholder shows instead.
+
+Review 2 (fix slice, isolated reviewer, base 13ec5a53a4): 3 proven and fixed, live in the preview.
+
+- Back/Forward copied a thread into the current tab. Fixed: openThread switches to the tab that holds it, and tab moves replace history.
+- Settings opened from "/" remounted the layout (location vs matches race). Fixed: "at index" is read from matches.
+- Closing the last tab at "/" left an empty screen. Fixed: the effect re-runs when tabs go to 0.
+  Also fixed: the tab count counts threads, rename saves on blur, the pre-release compat code was removed, and the sidebar does not subscribe to visits when the mode is off.
+  Dropped (checked from source): the window keyboard handler already stands down on backgroundThread (ChatView.tsx:3011); the sidebar lists are a strict split, so Agents excludes settled and snoozed threads and never doubles one.
+  Deferred, unproven: the tab-switch flash (a MutationObserver saw no wrong frame), and standby composer refocus (focus stayed on the focused pane). Deferred: a missing thread in a standby pane, and the route-sync render test.

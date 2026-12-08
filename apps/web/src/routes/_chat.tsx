@@ -1,4 +1,4 @@
-import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
+import { Outlet, createFileRoute, redirect, useMatches } from "@tanstack/react-router";
 
 import { OrchestratorLayout } from "../components/orchestrator/OrchestratorLayout";
 import { ThreadRouteView } from "../components/ThreadRouteView";
@@ -15,14 +15,15 @@ function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   const orchestratorModeEnabled = useClientSettings((settings) => settings.orchestratorModeEnabled);
-  // At "/" the orchestrator layout stays up, with an empty focused pane.
-  const atIndex = useLocation({ select: (location) => location.pathname === "/" });
+  // At "/" (and behind a modal opened from it) the orchestrator layout stays up, with an empty focused pane.
+  // Matches, not location: they update together with modalOpen, so opening Settings never unmounts it.
+  const atIndex = useMatches({ select: (matches) => matches.some((m) => m.routeId === "/_chat/") });
   return (
     <>
       {shownTarget?.kind === "server" && !modalOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
-      {orchestratorModeEnabled && (shownTarget || (atIndex && !modalOpen)) ? (
+      {orchestratorModeEnabled && (shownTarget || atIndex || modalOpen) ? (
         <OrchestratorLayout target={shownTarget} background={modalOpen} />
       ) : shownTarget ? (
         <ThreadRouteView target={shownTarget} background={modalOpen} />
