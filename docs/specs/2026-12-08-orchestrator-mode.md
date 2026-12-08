@@ -97,3 +97,7 @@ Review 2 (fix slice, isolated reviewer, base 13ec5a53a4): 3 proven and fixed, li
   Also fixed: the tab count counts threads, rename saves on blur, the pre-release compat code was removed, and the sidebar does not subscribe to visits when the mode is off.
   Dropped (checked from source): the window keyboard handler already stands down on backgroundThread (ChatView.tsx:3011); the sidebar lists are a strict split, so Agents excludes settled and snoozed threads and never doubles one.
   Deferred, unproven: the tab-switch flash (a MutationObserver saw no wrong frame), and standby composer refocus (focus stayed on the focused pane). Deferred: a missing thread in a standby pane, and the route-sync render test.
+
+## Run outcome — 2026-12-08
+
+shipped as PR https://github.com/LeadGrowGTM/t3code/pull/11 (48f0efd9ed + 7c90d37ddc); review 2: 3 proven, fixed, re-proved live; merge waits on Charles
