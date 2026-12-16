@@ -236,7 +236,28 @@ describe("HostResources.layer", () => {
       assert.strictEqual(snapshot.cpuCount, 8);
       assert.closeTo(snapshot.cpuUtilization ?? Number.NaN, 0.25, 1e-9);
       assert.strictEqual(snapshot.availableMemoryBytes, 2 * GiB);
+      // This meminfo lists no swap lines.
+      assert.strictEqual(snapshot.swapTotalBytes, null);
+      assert.strictEqual(snapshot.swapFreeBytes, null);
     }).pipe(Effect.provide(linuxHost(unlimitedCgroup))),
+  );
+
+  it.effect("reports swap from meminfo", () =>
+    Effect.gen(function* () {
+      setup();
+      const snapshot = yield* read;
+      assert.strictEqual(snapshot.swapTotalBytes, 8 * GiB);
+      assert.strictEqual(snapshot.swapFreeBytes, 6 * GiB);
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          ...unlimitedCgroup,
+          "/proc/meminfo": [
+            `MemTotal: ${4 * 1024 * 1024} kB\nMemAvailable: ${2 * 1024 * 1024} kB\nSwapTotal: ${8 * 1024 * 1024} kB\nSwapFree: ${6 * 1024 * 1024} kB\n`,
+          ],
+        }),
+      ),
+    ),
   );
 
   it.effect("reports deduplicated local storage disks sorted with symlinked T3 storage first", () =>
@@ -439,6 +460,21 @@ describe("HostResources.layer", () => {
       ]);
     }),
   );
+});
+
+describe("parseDarwinSwap", () => {
+  it("reads sysctl vm.swapusage, and null when swap is unreadable", () => {
+    expect(
+      HostResources.parseDarwinSwap(
+        "total = 2048.00M  used = 1536.25M  free = 511.75M  (encrypted)",
+      ),
+    ).toEqual({ total: 2048 * MiB, free: Math.round(511.75 * MiB) });
+    expect(HostResources.parseDarwinSwap("total = 1.50G  used = 0.00M  free = 1.50G")).toEqual({
+      total: 1.5 * GiB,
+      free: 1.5 * GiB,
+    });
+    expect(HostResources.parseDarwinSwap("")).toBeNull();
+  });
 });
 
 describe("host mount parsers", () => {

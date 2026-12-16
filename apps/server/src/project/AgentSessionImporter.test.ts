@@ -283,6 +283,7 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
+    importer,
     published,
   };
 });
@@ -473,6 +474,74 @@ it.effect("counts only new threads when re-importing cached and recovered transc
       Option.getOrThrow(yield* runtimes.getByThreadId({ threadId: importId(recovered) })),
     ).toMatchObject({
       runtimePayload: { importedTranscripts: [recovered.source, duplicate] },
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("imports only the chosen session when `only` is given", () =>
+  Effect.gen(function* () {
+    const first = candidate(CODEX_MODEL_SELECTION, "first");
+    const second = candidate(CODEX_MODEL_SELECTION, "second");
+    const { importer, published } = yield* makeImporter([first, second, { _tag: "Skipped" }]);
+    const only = { provider: "codex" as const, providerSessionId: "second" };
+
+    expect(yield* importer.importRecentAgentThreads({ projectId, only })).toEqual({
+      importedCount: 1,
+      skippedCount: 0,
+      threadId: importId(second),
+    });
+    expect(
+      new Set(published.flatMap((stored) => ("event" in stored ? [stored.event.threadId] : []))),
+    ).toEqual(new Set([importId(second)]));
+    expect(yield* importer.importRecentAgentThreads({ projectId, only })).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+      threadId: importId(second),
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("returns no thread when `only` names a session the scan no longer offers", () =>
+  Effect.gen(function* () {
+    const first = candidate(CODEX_MODEL_SELECTION, "first");
+    const { importer } = yield* makeImporter([first, { _tag: "Skipped" }]);
+    const only = { provider: "codex" as const, providerSessionId: "gone" };
+
+    expect(yield* importer.importRecentAgentThreads({ projectId, only })).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("lists resumable sessions newest first, marking those already in T3", () =>
+  Effect.gen(function* () {
+    const older = candidate(CODEX_MODEL_SELECTION, "older");
+    older.thread.updatedAt = "2026-09-01T09:00:00.000Z";
+    older.worktree = { path: "/workspace/project/.claude/worktrees/feat", branch: "feat" };
+    const newer = candidate(CODEX_MODEL_SELECTION, "newer");
+    newer.thread.updatedAt = "2026-09-01T11:00:00.000Z";
+    const imported = candidate(CODEX_MODEL_SELECTION, "imported");
+    imported.thread.updatedAt = "2026-09-01T10:00:00.000Z";
+    yield* (yield* makeImporter([imported])).run;
+    const { importer } = yield* makeImporter([
+      older,
+      { _tag: "Skipped" },
+      { _tag: "Duplicate", source: older.source },
+      { _tag: "AlreadyImported", source: imported.source },
+      newer,
+    ]);
+
+    const { sessions } = yield* importer.listForProject({ projectId });
+    expect(sessions.map((row) => [row.providerSessionId, row.threadId, row.branch])).toEqual([
+      ["newer", null, null],
+      ["imported", importId(imported), null],
+      ["older", null, "feat"],
+    ]);
+    expect(sessions[0]).toMatchObject({
+      provider: "codex",
+      title: "Imported thread",
+      messageCount: 2,
     });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );

@@ -4,6 +4,7 @@ import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   filterVisibleThreadListThreads,
@@ -12,6 +13,7 @@ import {
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
+  type ThreadListRowStatusInput,
   type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -1162,6 +1164,25 @@ export function resolveWindowTitleThreadStatus(
 }
 
 export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
+
+export type AgentGroups<T> = { done: T[]; working: T[]; idle: T[] };
+
+/** Orchestrator mode's Agents section: Done (waiting threads first), Working, Idle. Input order is kept. */
+export function groupAgentThreads<
+  T extends ThreadListRowStatusInput & Parameters<typeof isThreadWorking>[0],
+>(threads: readonly T[]): AgentGroups<T> {
+  const groups: AgentGroups<T> = { done: [], working: [], idle: [] };
+  const waiting: T[] = [];
+  for (const thread of threads) {
+    const status = resolveThreadListStatus(thread);
+    if (status === "approval" || status === "input" || status === "request") waiting.push(thread);
+    else if (isThreadWorking(thread)) groups.working.push(thread);
+    else if (hasUnseenCompletion(thread)) groups.done.push(thread);
+    else groups.idle.push(thread);
+  }
+  groups.done.unshift(...waiting);
+  return groups;
+}
 
 /**
  * Keys the old per-project sidebar saved folder open state under, most

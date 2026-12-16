@@ -567,6 +567,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta group related threads sidebar machines")],
   },
   {
+    id: "orchestrator-mode",
+    title: msg("Orchestrator mode"),
+    to: "/settings/labs",
+    searchTerms: [msg("beta agents sidebar done working idle tabs panes")],
+  },
+  {
     id: "boring-sidebar-multiline",
     title: msg("Two-line folder rows"),
     to: "/settings/labs",

@@ -23,6 +23,10 @@ const CHECK_LIMIT = 2;
 const directoryTails = new Map<string, Promise<unknown>>();
 const waiting: Array<() => void> = [];
 let running = 0;
+// The PATH candidate that last passed for a search, keyed by every candidate it tried. `env`
+// still runs its own search, so a cached hit only has to prove the command is still there.
+const lastFound = new Map<string, string>();
+const LAST_FOUND_MAX = 256;
 
 // The `#!` interpreter of a script, which execve fails on as it would on the script itself.
 const shebangInterpreter = async (path: string) => {
@@ -169,19 +173,30 @@ const findExecutable = Effect.fnUntraced(function* (
     : (childPath(command.options) ?? DEFAULT_PATH)
         .split(":")
         .map((entry) => `${fromCwd(entry || ".")}/${command.command}`);
-  let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
-  for (const candidate of candidates) {
-    const error = yield* check(
+  const checkCandidate = (candidate: string) =>
+    check(
       candidate.slice(0, candidate.lastIndexOf("/")) || "/",
       candidate,
       NodeFS.constants.X_OK,
       cwd,
     );
-    const code = error?.code;
-    // Any other errno is left for `env` to report through its exit code.
-    if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") return;
+  // Any other errno is left for `env` to report through its exit code.
+  const failed = (code: string | undefined): code is "ENOENT" | "EACCES" | "ENOTDIR" =>
+    code === "ENOENT" || code === "EACCES" || code === "ENOTDIR";
+  const key = candidates.join("\0");
+  const cached = lastFound.get(key);
+  if (cached !== undefined && !failed((yield* checkCandidate(cached))?.code)) return;
+  let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
+  for (const candidate of candidates) {
+    const code = (yield* checkCandidate(candidate))?.code;
+    if (!failed(code)) {
+      if (lastFound.size >= LAST_FOUND_MAX) lastFound.clear();
+      lastFound.set(key, candidate);
+      return;
+    }
     if (failure !== "EACCES") failure = code;
   }
+  lastFound.delete(key);
   if (failure === "ENOTDIR") return yield* notDirectoryFailure(command);
   return yield* spawnFailure(command, failure);
 });

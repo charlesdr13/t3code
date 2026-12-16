@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the spawner's checks are node:fs/promises calls, which the test spies on.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -177,6 +180,44 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
 
       expect(received.map((command) => [command.command, command.options.cwd])).toEqual(
         Array.from({ length: 6 }, () => ["/usr/bin/env", undefined]),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("checks only the PATH entry that held the command when it runs again", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      for (const directory of ["a", "b", "c", "bin"]) {
+        yield* fileSystem.makeDirectory(`${root}/${directory}`);
+      }
+      yield* fileSystem.writeFileString(`${root}/bin/tool`, "#!/bin/sh\necho ran\n");
+      yield* fileSystem.chmod(`${root}/bin/tool`, 0o755);
+      const tool = ChildProcess.make("tool", [], {
+        env: { PATH: `${root}/a:${root}/b:${root}/c:${root}/bin` },
+      });
+      using access = vi.spyOn(NodeFSP, "access");
+      const checked = Effect.gen(function* () {
+        access.mockClear();
+        const result = yield* outcome(tool).pipe(Effect.provide(wrapped));
+        return { result, checked: access.mock.calls.map(([target]) => String(target)) };
+      });
+
+      expect(yield* checked).toEqual({
+        result: { output: "ran\n" },
+        // The last path is the script's `#!` interpreter, which the spawner also checks.
+        checked: [
+          ...["a", "b", "c", "bin"].map((directory) => `${root}/${directory}/tool`),
+          "/bin/sh",
+        ],
+      });
+      expect(yield* checked).toEqual({
+        result: { output: "ran\n" },
+        checked: [`${root}/bin/tool`, "/bin/sh"],
+      });
+      yield* fileSystem.remove(`${root}/bin/tool`);
+      expect((yield* checked).result).toEqual(
+        yield* outcome(tool).pipe(Effect.provide(NodeServices.layer)),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

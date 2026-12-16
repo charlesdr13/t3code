@@ -17,3 +17,13 @@ export const agentSessionImport = createEnvironmentRpcCommand(connectionAtomRunt
   label: "environment-data:agent-sessions:import",
   tag: WS_METHODS.agentSessionsImport,
 });
+
+export const agentSessionListForProject = createEnvironmentRpcQueryAtomFamily(
+  connectionAtomRuntime,
+  {
+    label: "environment-data:agent-sessions:list-for-project",
+    tag: WS_METHODS.agentSessionsListForProject,
+    staleTimeMs: 5_000,
+    idleTtlMs: 60_000,
+  },
+);

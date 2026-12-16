@@ -201,6 +201,8 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { popOutThread } from "../threadPopoutActions";
 import {
   applySidebarThreadDrop,
+  groupAgentThreads,
+  resolveThreadLastVisitedAt,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
   buildBulkTitleRegenerationContextMenuItem,
@@ -301,6 +303,7 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { SidebarAgentsSection } from "./sidebar/SidebarAgentsSection";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -1051,7 +1054,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const orchestratorModeEnabled = useClientSettings((settings) => settings.orchestratorModeEnabled);
+  // Only the Agents section reads this; with the mode off, thread visits do not re-render the sidebar.
+  const localLastVisitedAtById = useUiStateStore((state) =>
+    orchestratorModeEnabled ? state.threadLastVisitedAtById : undefined,
+  );
+  // Orchestrator mode borrows the folder grouping without touching the stored setting.
+  const boringSidebarEnabled =
+    useClientSettings((settings) => settings.boringSidebarEnabled) || orchestratorModeEnabled;
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
   const newThreadContext = useHandleNewThread();
@@ -4165,6 +4175,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </ul>
               </SidebarSortableContext>
             </DndContext>
+          ) : null}
+          {orchestratorModeEnabled && !isSearchingThreads ? (
+            <SidebarAgentsSection
+              groups={groupAgentThreads(
+                [...pinnedThreads, ...activeThreads, ...workingThreads].map((thread) => ({
+                  ...thread,
+                  lastVisitedAt: resolveThreadLastVisitedAt(
+                    thread.lastVisitedAt,
+                    localLastVisitedAtById?.[
+                      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+                    ],
+                  ),
+                })),
+              )}
+              projectName={(thread) =>
+                projectDisplayNameByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? ""
+              }
+              selectedKey={routeRowThreadKey}
+              onOpen={navigateToThread}
+            />
           ) : null}
         </SidebarGroup>
       </SidebarContent>

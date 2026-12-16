@@ -31,6 +31,7 @@ import {
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
+  groupAgentThreads,
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
@@ -1067,6 +1068,39 @@ describe("groupSidebarThreadsByProject", () => {
       { projectKey: "t3code", threads: ["a", "b"] },
       { projectKey: "fleet", threads: [] },
     ]);
+  });
+});
+
+describe("groupAgentThreads", () => {
+  const base = {
+    hasActionableProposedPlan: false,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    interactionMode: "default" as const,
+    latestRun: makeLatestRun(),
+    lastVisitedAt: "2026-03-09T10:06:00.000Z",
+    runtime: null,
+  };
+  const runtime = {
+    status: "running" as const,
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: "2026-03-09T10:00:00.000Z",
+  };
+
+  it("sorts threads into Done, Working and Idle, with waiting threads first in Done", () => {
+    const idle = { ...base, id: "idle" };
+    const unread = { ...base, id: "unread", lastVisitedAt: "2026-03-09T10:04:00.000Z" };
+    const working = { ...base, id: "working", runtime };
+    const approval = { ...base, id: "approval", hasPendingApprovals: true, runtime };
+    const input = { ...base, id: "input", hasPendingUserInput: true };
+
+    const groups = groupAgentThreads([idle, unread, working, approval, input]);
+    expect(groups.done.map((t) => t.id)).toEqual(["approval", "input", "unread"]);
+    expect(groups.working.map((t) => t.id)).toEqual(["working"]);
+    expect(groups.idle.map((t) => t.id)).toEqual(["idle"]);
   });
 });
 
