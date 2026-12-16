@@ -16,6 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -79,11 +80,28 @@ export class WorkspaceFolders extends Context.Service<
 >()("t3/workspace/WorkspaceFolders") {}
 
 const DETECTION_CONCURRENCY = 8;
+const nameGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// Repository wrappers hold a handful of checkouts; folders this wide or named for app data and
+// state are not looked into, since probing each entry floods the libuv threadpool.
+const NESTED_SCAN_MAX_ENTRIES = 500;
+const UNSCANNED_FOLDER_NAMES = new Set(["data", "state"]);
+// Every agent turn asks for its folders several times; one walk serves a burst of them.
+const DISCOVERY_TTL = "2 seconds";
 // What `ProjectTrackedFolder.name` allows.
 const FOLDER_NAME_MAX = 128;
 const boundedName = (name: string) => {
-  const trimmed = name.trimStart();
-  const end = splitsSurrogatePair(trimmed, FOLDER_NAME_MAX) ? FOLDER_NAME_MAX - 1 : FOLDER_NAME_MAX;
+  const trimmed = name.trim();
+  if (trimmed.length <= FOLDER_NAME_MAX) return trimmed;
+  // Cut between grapheme clusters so a flag, joined emoji, or combining mark is never split.
+  let end = 0;
+  for (const { segment } of nameGraphemes.segment(trimmed)) {
+    if (end + segment.length > FOLDER_NAME_MAX) break;
+    end += segment.length;
+  }
+  if (end === 0) {
+    // A single cluster past the limit (possible on NTFS) still needs a non-empty bounded name.
+    end = splitsSurrogatePair(trimmed, FOLDER_NAME_MAX) ? FOLDER_NAME_MAX - 1 : FOLDER_NAME_MAX;
+  }
   return trimmed.slice(0, end).trimEnd();
 };
 const CODE_WORKSPACE_EXTENSION = ".code-workspace";
@@ -197,10 +215,12 @@ const folderProbes = Effect.gen(function* () {
     fileSystem.readDirectory(folder).pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
       Effect.map((names) =>
-        names
-          .filter((name) => !name.startsWith(".") && name !== "node_modules")
-          .toSorted()
-          .map((name) => path.join(folder, name)),
+        names.length > NESTED_SCAN_MAX_ENTRIES
+          ? []
+          : names
+              .filter((name) => !name.startsWith(".") && name !== "node_modules")
+              .toSorted()
+              .map((name) => path.join(folder, name)),
       ),
     );
 
@@ -249,13 +269,12 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
-  const names = (yield* fileSystem
-    .readDirectory(root)
-    .pipe(
-      Effect.mapError(
-        () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
-      ),
-    )).toSorted();
+  const names = (yield* fileSystem.readDirectory(root).pipe(
+    Effect.mapError(
+      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
+      () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
+    ),
+  )).toSorted();
   // The first workspace file that reads is used: a broken one must not hide a valid one after it.
   let codeWorkspaceFile: string | null = null;
   let listed: ReadonlyArray<{ readonly path: string; readonly name: string }> | null = null;
@@ -268,14 +287,20 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   }
   // A worktree of another repository is that repository's, so only folders with their own
   // history are offered. A plain child is looked into once: wrappers keep repositories under
-  // folders such as `src` or `packages`.
+  // folders such as `src` or `packages`. Mix clones git dependencies into `deps`.
+  const isMixProject = names.includes("mix.exs");
   const children = yield* Effect.forEach(
-    names.filter((name) => !name.startsWith(".") && name !== "node_modules"),
+    names.filter(
+      (name) =>
+        !name.startsWith(".") && name !== "node_modules" && !(isMixProject && name === "deps"),
+    ),
     (name) => {
       const folderPath = path.join(root, name);
       return Effect.gen(function* () {
         if (yield* ownsHistory(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
-        if (yield* exists(path.join(folderPath, ".git"))) return [];
+        if (UNSCANNED_FOLDER_NAMES.has(name) || (yield* exists(path.join(folderPath, ".git")))) {
+          return [];
+        }
         const nested = yield* Effect.filter(yield* childFolders(folderPath), ownsHistory, {
           concurrency: DETECTION_CONCURRENCY,
         });
@@ -430,13 +455,12 @@ const make = Effect.gen(function* () {
   const { exists, realPath, classify } = yield* folderProbes;
 
   const readProject = Effect.fn("WorkspaceFolders.readProject")(function* (projectId: ProjectId) {
-    const row = yield* projects
-      .get(projectId)
-      .pipe(
-        Effect.mapError(
-          () => new WorkspaceFoldersError({ operation: "list", detail: "Failed to read project." }),
-        ),
-      );
+    const row = yield* projects.get(projectId).pipe(
+      Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
+        () => new WorkspaceFoldersError({ operation: "list", detail: "Failed to read project." }),
+      ),
+    );
     if (Option.isNone(row)) {
       return yield* new WorkspaceFoldersError({
         operation: "list",
@@ -448,13 +472,21 @@ const make = Effect.gen(function* () {
 
   const classifyAll = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
     Effect.forEach(folders, classify, { concurrency: DETECTION_CONCURRENCY });
+  const discovered = yield* Cache.make({
+    capacity: 256,
+    timeToLive: DISCOVERY_TTL,
+    lookup: (workspaceRoot: string) =>
+      discoverFolders(workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+  });
   const foldersOf = (project: {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
-    projectFolders(project).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    Cache.get(discovered, project.workspaceRoot).pipe(
+      Effect.map((found) => mergeProjectFolders(found, project.trackedFolders)),
     );
 
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule

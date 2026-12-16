@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect has no free-space query.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type {
@@ -21,9 +21,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -139,6 +141,19 @@ function darwinAvailableMemory(output: string): number | null {
   // vm_stat excludes speculative from free; add it once, without overlapping purgeable pages.
   const available = (Number(free) + Number(inactive) + Number(speculative)) * Number(pageSize);
   return Number.isSafeInteger(available) && Number(pageSize) > 0 ? available : null;
+}
+
+/** `sysctl -n vm.swapusage`, such as `total = 2048.00M  used = 1024.50M  free = 1023.50M`. */
+export function parseDarwinSwap(
+  output: string,
+): { readonly total: number; readonly free: number } | null {
+  const bytes = (key: string) => {
+    const match = new RegExp(`\\b${key} = (\\d+(?:\\.\\d+)?)([KMGT])`).exec(output);
+    return match ? Math.round(Number(match[1]) * 1024 ** ("KMGT".indexOf(match[2]!) + 1)) : null;
+  };
+  const total = bytes("total");
+  const free = bytes("free");
+  return total === null || free === null ? null : { total, free: Math.min(total, free) };
 }
 
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
@@ -615,6 +630,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const config = yield* Config.ServerConfig;
+  const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
   const lastSampledAt = yield* Ref.make<number | null>(null);
@@ -843,7 +859,8 @@ const make = Effect.fn("makeHostResources")(function* () {
           ),
         )
         .pipe(
-          Effect.timeout("1500 millis"),
+          // Windows PowerShell often needs several seconds to cold-start.
+          Effect.timeout("15 seconds"),
           Effect.orElseSucceed(() => ""),
         );
       return parseWindowsDrives(output, resolvedDirs);
@@ -869,7 +886,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
       return parseLinuxMounts(yield* readFile("/proc/self/mountinfo"), resolvedDirs);
     }
-    return yield* Cache.get(subprocessMountCache, "mounts");
+    // Await from a scope-owned fiber: the sample deadline would otherwise interrupt the lookup, so a
+    // slow PowerShell start would never be cached and Windows would never list its other drives.
+    const lookup = yield* Cache.get(subprocessMountCache, "mounts").pipe(Effect.forkIn(scope));
+    return yield* Fiber.join(lookup);
   });
 
   const sampleDisks = Effect.gen(function* () {
@@ -936,7 +956,13 @@ const make = Effect.fn("makeHostResources")(function* () {
       serverCgroupPath === null ? "" : yield* readFile(`${serverCgroupPath}/memory.pressure`);
     const memoryPsi = linux ? serverMemoryPsi || (yield* readFile("/proc/pressure/memory")) : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
-    const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
+    // Host I/O PSI counts threads idling on io_uring (e.g. Ghostty) as stalled with the disk idle.
+    const ioCgroup = agents === undefined ? serverCgroupPath : `${CGROUP_ROOT}${agents.slice}`;
+    const ioPsi = linux
+      ? (ioCgroup === null ? "" : yield* readFile(`${ioCgroup}/io.pressure`)) ||
+        (yield* readFile(`${CGROUP_ROOT}/io.pressure`)) ||
+        (yield* readFile("/proc/pressure/io"))
+      : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/memory.pressure`);
     const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
@@ -1128,18 +1154,33 @@ const make = Effect.fn("makeHostResources")(function* () {
     let totalMemoryBytes = NodeOS.totalmem();
     // On Windows libuv returns GlobalMemoryStatusEx.ullAvailPhys, including standby memory.
     let availableMemoryBytes = NodeOS.freemem();
+    let swap: { readonly total: number; readonly free: number } | null = null;
     if (platform === "linux") {
       const meminfo = yield* readFile("/proc/meminfo");
       const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
       if (available) availableMemoryBytes = Number(available) * 1024;
+      const swapTotal = /^SwapTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+      const swapFree = /^SwapFree:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+      if (swapTotal && swapFree) {
+        swap = {
+          total: Number(swapTotal) * 1024,
+          free: Math.min(Number(swapTotal), Number(swapFree)) * 1024,
+        };
+      }
     } else if (platform === "darwin") {
-      const output = yield* spawner
-        .string(ChildProcess.make("/usr/bin/vm_stat", [], { stdin: "ignore", stderr: "ignore" }))
-        .pipe(
-          Effect.timeout("1 second"),
-          Effect.orElseSucceed(() => ""),
-        );
-      availableMemoryBytes = darwinAvailableMemory(output) ?? availableMemoryBytes;
+      const run = (command: string, args: ReadonlyArray<string>) =>
+        spawner
+          .string(ChildProcess.make(command, args, { stdin: "ignore", stderr: "ignore" }))
+          .pipe(
+            Effect.timeout("1 second"),
+            Effect.orElseSucceed(() => ""),
+          );
+      const [vmStat, swapUsage] = yield* Effect.all(
+        [run("/usr/bin/vm_stat", []), run("/usr/sbin/sysctl", ["-n", "vm.swapusage"])],
+        { concurrency: "unbounded" },
+      );
+      availableMemoryBytes = darwinAvailableMemory(vmStat) ?? availableMemoryBytes;
+      swap = parseDarwinSwap(swapUsage);
     }
     // Agents in a slice outside the server's cgroup use host memory, not the server's memory.max.
     const agents = cgroup ? yield* agentScope.controlGroups : undefined;
@@ -1173,6 +1214,8 @@ const make = Effect.fn("makeHostResources")(function* () {
       totalMemoryBytes,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
+      swapTotalBytes: swap?.total ?? null,
+      swapFreeBytes: swap?.free ?? null,
       ...(disks.length > 0 ? { disks } : {}),
     };
   });

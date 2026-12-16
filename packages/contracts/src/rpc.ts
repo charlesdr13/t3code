@@ -135,6 +135,8 @@ import {
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionImportResult,
+  AgentSessionListInput,
+  AgentSessionListResult,
   AgentSessionScanInput,
   AgentSessionScanResult,
   AgentSessionScanError,
@@ -541,6 +543,7 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  agentSessionsListForProject: "agentSessions.listForProject",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1062,8 +1065,16 @@ const WsThreadHandoffStartRpc = Rpc.make(WS_METHODS.threadHandoffStart, {
 });
 
 const WsThreadHandoffCancelRpc = Rpc.make(WS_METHODS.threadHandoffCancel, {
-  /** With `turnItemId` it declines that request; without, it cancels a move waiting on its turn. */
-  payload: Schema.Struct({ threadId: ThreadId, turnItemId: Schema.optional(TurnItemId) }),
+  /**
+   * With `turnItemId` it declines that request; without, it cancels a move waiting on its turn
+   * or clears a failed one. `handoffId` limits it to that move, so a stale dismiss can't end a
+   * newer one.
+   */
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    turnItemId: Schema.optional(TurnItemId),
+    handoffId: Schema.optional(TrimmedNonEmptyString),
+  }),
   success: Schema.Struct({}),
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
 });
@@ -1899,6 +1910,16 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
   success: AgentSessionImportResult,
   error: Schema.Union([
     AgentSessionImportProjectChangedError,
+    AgentSessionImportProjectNotFoundError,
+    AgentSessionScanError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsAgentSessionsListForProjectRpc = Rpc.make(WS_METHODS.agentSessionsListForProject, {
+  payload: AgentSessionListInput,
+  success: AgentSessionListResult,
+  error: Schema.Union([
     AgentSessionImportProjectNotFoundError,
     AgentSessionScanError,
     EnvironmentAuthorizationError,
@@ -2869,6 +2890,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsAgentSessionsListForProjectRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,

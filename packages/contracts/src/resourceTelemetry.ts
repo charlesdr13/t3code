@@ -119,6 +119,9 @@ export const HostResourcesSnapshot = Schema.Struct({
   /** Absent from older servers. */
   diskFreeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  /** Null where swap is unreadable, such as on Windows; absent from older servers. */
+  swapTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  swapFreeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
 });
@@ -531,8 +534,16 @@ export const DesktopTelemetryServerReady = Schema.Struct({
 });
 export type DesktopTelemetryServerReady = typeof DesktopTelemetryServerReady.Type;
 
+/** Selects the file in the running Explorer; `explorer.exe /select` leaves a process behind per reveal. */
+export const DesktopTelemetryRevealItemInFolder = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("revealItemInFolder"),
+  path: Schema.NonEmptyString,
+});
+
 export const DesktopTelemetryControlMessage = Schema.Union([
   DesktopTelemetryServerReady,
+  DesktopTelemetryRevealItemInFolder,
   DesktopTelemetrySetDiagnosticsDemand,
   DesktopTelemetrySetHostPowerIntervals,
   DesktopTelemetryRequestDesktopUpdate,

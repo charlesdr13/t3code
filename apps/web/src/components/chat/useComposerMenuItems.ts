@@ -31,6 +31,7 @@ import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
 import { basenameOfPath } from "../../pierre-icons";
 import {
+  dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
@@ -63,6 +64,69 @@ const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
+/** T3's own slash commands; each shows only when the thread can run it. */
+export function buildBuiltInSlashCommandItems(
+  available: {
+    readonly sideChatAvailable: boolean;
+    readonly sideChatDisabledReason: string | null;
+    readonly freshSessionAvailable: boolean;
+    readonly resumeAvailable: boolean;
+  },
+  gt: ReturnType<typeof useGT>,
+) {
+  const { sideChatAvailable, sideChatDisabledReason, freshSessionAvailable, resumeAvailable } =
+    available;
+  return [
+    {
+      id: "slash:model",
+      type: "slash-command",
+      command: "model",
+      label: "/model",
+      description: gt`Switch response model for this thread`,
+    },
+    ...(sideChatAvailable
+      ? ([
+          {
+            id: "slash:side",
+            type: "slash-command",
+            command: "side",
+            label: "/side",
+            description: sideChatDisabledReason ?? gt`Ask a side question in a new side chat`,
+          },
+          {
+            id: "slash:btw",
+            type: "slash-command",
+            command: "btw",
+            label: "/btw",
+            description: sideChatDisabledReason ?? gt`Same as /side`,
+          },
+        ] as const)
+      : []),
+    ...(freshSessionAvailable
+      ? ([
+          {
+            id: "slash:clear",
+            type: "slash-command",
+            command: "clear",
+            label: "/clear",
+            description: gt`Start a fresh session; earlier messages stay visible`,
+          },
+        ] as const)
+      : []),
+    ...(resumeAvailable
+      ? ([
+          {
+            id: "slash:resume",
+            type: "slash-command",
+            command: "resume",
+            label: "/resume",
+            description: gt`Continue a past Claude Code or Codex session`,
+          },
+        ] as const)
+      : []),
+  ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
+}
+
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
   composerTrigger,
@@ -76,6 +140,7 @@ export function useComposerMenuItems({
   sideChatAvailable,
   sideChatDisabledReason,
   freshSessionAvailable,
+  resumeAvailable,
   compactSlashCommandAvailable,
   selectedProvider,
   selectedProviderSkills,
@@ -96,6 +161,7 @@ export function useComposerMenuItems({
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
+  readonly resumeAvailable: boolean;
   readonly compactSlashCommandAvailable: boolean;
   readonly selectedProvider: ProviderDriverKind;
   readonly selectedProviderSkills: ServerProvider["skills"];
@@ -265,44 +331,10 @@ export function useComposerMenuItems({
       ];
     }
     if (composerTrigger.kind === "slash-command") {
-      const builtInSlashCommandItems = [
-        {
-          id: "slash:model",
-          type: "slash-command",
-          command: "model",
-          label: "/model",
-          description: gt`Switch response model for this thread`,
-        },
-        ...(sideChatAvailable
-          ? ([
-              {
-                id: "slash:side",
-                type: "slash-command",
-                command: "side",
-                label: "/side",
-                description: sideChatDisabledReason ?? gt`Ask a side question in a new side chat`,
-              },
-              {
-                id: "slash:btw",
-                type: "slash-command",
-                command: "btw",
-                label: "/btw",
-                description: sideChatDisabledReason ?? gt`Same as /side`,
-              },
-            ] as const)
-          : []),
-        ...(freshSessionAvailable
-          ? ([
-              {
-                id: "slash:clear",
-                type: "slash-command",
-                command: "clear",
-                label: "/clear",
-                description: gt`Start a fresh session; earlier messages stay visible`,
-              },
-            ] as const)
-          : []),
-      ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
+      const builtInSlashCommandItems = buildBuiltInSlashCommandItems(
+        { sideChatAvailable, sideChatDisabledReason, freshSessionAvailable, resumeAvailable },
+        gt,
+      );
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,
         showSkillsInSlashMenu,
@@ -310,6 +342,8 @@ export function useComposerMenuItems({
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
         selectedProviderSlashCommands,
         selectedProviderSkills,
+        selectedProvider,
+        showSkillsInSlashMenu,
       ).map((command) => ({
         id: `provider-slash-command:${selectedProvider}:${command.name}`,
         type: "provider-slash-command" as const,
@@ -334,13 +368,14 @@ export function useComposerMenuItems({
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
+          (item.command.name !== "clear" || !freshSessionAvailable) &&
+          (item.command.name !== "resume" || !resumeAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
         composerTrigger.rangeStart === 0,
       );
-      return searchSlashCommandItems(slashCommandItems, query);
+      return dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({

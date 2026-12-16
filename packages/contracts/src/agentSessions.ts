@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
@@ -51,8 +57,33 @@ export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
   expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  // Import only this session (the /resume picker); omitted for the onboarding import.
+  only: Schema.optional(
+    Schema.Struct({ provider: AgentSessionSource, providerSessionId: TrimmedNonEmptyString }),
+  ),
 });
 export type AgentSessionImportInput = typeof AgentSessionImportInput.Type;
+
+export const AgentSessionListInput = Schema.Struct({ projectId: ProjectId });
+export type AgentSessionListInput = typeof AgentSessionListInput.Type;
+
+export const AgentSessionListItem = Schema.Struct({
+  provider: AgentSessionSource,
+  providerInstanceId: ProviderInstanceId,
+  providerSessionId: TrimmedNonEmptyString,
+  title: Schema.String,
+  updatedAt: IsoDateTime,
+  messageCount: NonNegativeInt,
+  branch: Schema.NullOr(Schema.String),
+  // Set when the session is already a T3 thread.
+  threadId: Schema.NullOr(ThreadId),
+});
+export type AgentSessionListItem = typeof AgentSessionListItem.Type;
+
+export const AgentSessionListResult = Schema.Struct({
+  sessions: Schema.Array(AgentSessionListItem),
+});
+export type AgentSessionListResult = typeof AgentSessionListResult.Type;
 
 export class AgentSessionImportProjectNotFoundError extends Schema.TaggedError<AgentSessionImportProjectNotFoundError>()(
   "AgentSessionImportProjectNotFoundError",
@@ -75,6 +106,8 @@ export class AgentSessionImportProjectChangedError extends Schema.TaggedError<Ag
 export const AgentSessionImportResult = Schema.Struct({
   importedCount: NonNegativeInt,
   skippedCount: NonNegativeInt,
+  // With `only`: the chosen session's T3 thread, absent when it could not be imported.
+  threadId: Schema.optional(ThreadId),
 });
 export type AgentSessionImportResult = typeof AgentSessionImportResult.Type;
 

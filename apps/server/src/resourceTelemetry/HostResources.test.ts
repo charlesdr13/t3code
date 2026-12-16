@@ -236,7 +236,28 @@ describe("HostResources.layer", () => {
       assert.strictEqual(snapshot.cpuCount, 8);
       assert.closeTo(snapshot.cpuUtilization ?? Number.NaN, 0.25, 1e-9);
       assert.strictEqual(snapshot.availableMemoryBytes, 2 * GiB);
+      // This meminfo lists no swap lines.
+      assert.strictEqual(snapshot.swapTotalBytes, null);
+      assert.strictEqual(snapshot.swapFreeBytes, null);
     }).pipe(Effect.provide(linuxHost(unlimitedCgroup))),
+  );
+
+  it.effect("reports swap from meminfo", () =>
+    Effect.gen(function* () {
+      setup();
+      const snapshot = yield* read;
+      assert.strictEqual(snapshot.swapTotalBytes, 8 * GiB);
+      assert.strictEqual(snapshot.swapFreeBytes, 6 * GiB);
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          ...unlimitedCgroup,
+          "/proc/meminfo": [
+            `MemTotal: ${4 * 1024 * 1024} kB\nMemAvailable: ${2 * 1024 * 1024} kB\nSwapTotal: ${8 * 1024 * 1024} kB\nSwapFree: ${6 * 1024 * 1024} kB\n`,
+          ],
+        }),
+      ),
+    ),
   );
 
   it.effect("reports deduplicated local storage disks sorted with symlinked T3 storage first", () =>
@@ -439,6 +460,21 @@ describe("HostResources.layer", () => {
       ]);
     }),
   );
+});
+
+describe("parseDarwinSwap", () => {
+  it("reads sysctl vm.swapusage, and null when swap is unreadable", () => {
+    expect(
+      HostResources.parseDarwinSwap(
+        "total = 2048.00M  used = 1536.25M  free = 511.75M  (encrypted)",
+      ),
+    ).toEqual({ total: 2048 * MiB, free: Math.round(511.75 * MiB) });
+    expect(HostResources.parseDarwinSwap("total = 1.50G  used = 0.00M  free = 1.50G")).toEqual({
+      total: 1.5 * GiB,
+      free: 1.5 * GiB,
+    });
+    expect(HostResources.parseDarwinSwap("")).toBeNull();
+  });
 });
 
 describe("host mount parsers", () => {
@@ -671,19 +707,38 @@ describe("HostResources pressure on Linux", () => {
     ),
   );
 
+  // Host I/O PSI counts threads parked on io_uring as stalled while the disk is idle.
+  it.effect("grades the agents' I/O pressure, not the host's", () =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=66.00 avg60=67.00\nfull avg10=63.00 avg60=61.00\n"],
+          "/sys/fs/cgroup/agents/io.pressure": ["some avg10=0.00\nfull avg10=0.00\n"],
+        }),
+      ),
+    ),
+  );
+
   // Docker without systemd: no agents slice, and /proc/pressure is the whole host's.
-  it.effect("grades a container's own memory pressure, not the host's", () =>
+  it.effect("grades a container's own memory and I/O pressure, not the host's", () =>
     Effect.gen(function* () {
       setup();
       const pressure = yield* (yield* HostResources.HostResources).readPressure;
-      expect(pressure.memory).toBe("none");
+      expect(pressure).toMatchObject({ memory: "none", io: "none" });
     }).pipe(
       Effect.provide(
         linuxHost({
           "/proc/self/cgroup": ["0::/\n"],
           "/proc/pressure/memory": ["some avg10=4.70 avg60=4.00\nfull avg10=2.80 avg60=2.40\n"],
           "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
-          "/proc/pressure/io": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=66.00 avg60=67.00\nfull avg10=63.00 avg60=61.00\n"],
+          "/sys/fs/cgroup/io.pressure": [
+            "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
+          ],
           "/sys/fs/cgroup/memory.pressure": [
             "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
           ],
@@ -704,6 +759,24 @@ describe("HostResources pressure on Linux", () => {
       Effect.provide(
         pressured({
           "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads I/O pressure from the container's own cgroup, not the host's", () =>
+    Effect.gen(function* () {
+      setup();
+      const pressure = yield* (yield* HostResources.HostResources).readPressure;
+      expect(pressure.io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=60.00 avg60=55.00\nfull avg10=60.00 avg60=55.00\n"],
+          "/sys/fs/cgroup/io.pressure": [
+            "some avg10=5.00 avg60=4.50\nfull avg10=4.00 avg60=4.50\n",
+          ],
         }),
       ),
     ),

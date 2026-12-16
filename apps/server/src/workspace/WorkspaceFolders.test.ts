@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO.
 import * as NodeChildProcess from "node:child_process";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -95,14 +96,16 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       const tmp = yield* makeTempDir;
       const root = path.join(tmp, "wrapper");
       const outside = path.join(tmp, "outside");
-      // Labels are cut at 128 UTF-16 units; an emoji across the cut is left out whole.
+      // Labels are cut at 128 UTF-16 units; an emoji or flag across the cut is left out whole.
       const cut = `${"a".repeat(127)}🚀`;
       const fits = `${"b".repeat(126)}🚀`;
+      const flag = `${"c".repeat(126)}🇩🇪`;
       const padded = `${" ".repeat(127)}🚀`;
       for (const folder of [
         ".git",
         `${cut}/.git`,
         `${fits}/.git`,
+        `${flag}/.git`,
         `${padded}/.git`,
         "api/.git",
         "web/.git",
@@ -226,6 +229,12 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             source: "child",
           },
           { path: path.join(root, fits), name: fits, isGitRepository: true, source: "child" },
+          {
+            path: path.join(root, flag),
+            name: "c".repeat(126),
+            isGitRepository: true,
+            source: "child",
+          },
           // One level below a plain folder is looked into.
           {
             path: path.join(root, "extra", "joined"),
@@ -262,7 +271,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }).pipe(Effect.provide(layerFor())),
   );
 
-  it.effect("finds the repositories inside a project folder from disk each time", () =>
+  it.effect("finds the repositories inside a project folder from disk after a short wait", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -307,12 +316,54 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         ]);
         yield* fileSystem.makeDirectory(path.join(repository("web"), ".git"), { recursive: true });
         yield* fileSystem.remove(repository("api"), { recursive: true });
+        // Within the window, the earlier walk answers.
+        assert.deepEqual(yield* listed, [
+          ["docs", path.join(workspaceRoot, "docs")],
+          ["api", repository("api")],
+          ["Outside", outside],
+        ]);
+        yield* TestClock.adjust("2 seconds");
         assert.deepEqual(yield* listed, [
           ["docs", path.join(workspaceRoot, "docs")],
           ["web", repository("web")],
           ["Outside", outside],
         ]);
       }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders })));
+    }),
+  );
+
+  it.effect("does not look for repositories inside data, state or very wide folders", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      for (const folder of ["data/app/.git", "state/app/.git", "src/api/.git", "wide/web/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+      yield* Effect.forEach(
+        Array.from({ length: 500 }, (_, index) => path.join(workspaceRoot, "wide", `f${index}`)),
+        (file) => fileSystem.writeFileString(file, ""),
+        { discard: true },
+      );
+      const probed: Array<string> = [];
+      const counting = FileSystem.FileSystem.of({
+        ...fileSystem,
+        readDirectory: (target, options) => {
+          probed.push(target);
+          return fileSystem.readDirectory(target, options);
+        },
+      });
+
+      const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, counting),
+      );
+
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(workspaceRoot, "src", "api")],
+      );
+      assert.notInclude(probed, path.join(workspaceRoot, "data"));
+      assert.notInclude(probed, path.join(workspaceRoot, "state"));
     }),
   );
 
@@ -337,6 +388,27 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           [path.join(workspaceRoot, "api")],
         );
       }),
+  );
+
+  it.effect("leaves out the git dependencies Mix clones into deps/ without a t3.json", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, "mix.exs"), "");
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, ".gitignore"), "/deps/\n");
+      // `mix deps.get` clones `{:heroicons, github: ...}` here, with its own history.
+      for (const folder of [".git", "deps/heroicons/.git", "code/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+
+      const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot);
+
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(workspaceRoot, "code")],
+      );
+    }),
   );
 
   it.effect("reports each tracked folder's state and grants a thread the ones outside", () =>
