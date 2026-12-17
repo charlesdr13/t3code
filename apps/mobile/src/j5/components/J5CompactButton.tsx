@@ -35,6 +35,7 @@ export function J5CompactButton(props: {
   readonly label: string;
   readonly onPress: () => void;
   readonly tone?: keyof typeof TONES;
+  readonly androidHeight?: "compact" | "standard";
   readonly disabled?: boolean;
   readonly loading?: boolean;
   readonly inactive?: boolean;
@@ -53,6 +54,7 @@ export function J5CompactButton(props: {
       onPress={props.onPress}
       className={cn(
         "min-h-9 flex-row items-center justify-center rounded-full border px-3",
+        props.androidHeight === "standard" && "android:min-h-[48px]",
         container,
         // A lasting can't-act state, as upstream's attach button dims; sending never dims.
         disabled ? "opacity-50" : !ignoresTaps && "active:opacity-70",

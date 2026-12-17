@@ -177,6 +177,7 @@ function SeatApproval(props: {
           <J5CompactButton
             key={option.decision}
             label={option.label}
+            androidHeight="standard"
             tone={ACTION_TONES[option.decision] ?? "secondary"}
             disabled={!request.sourceReady || !canRespond}
             loading={responding === option.decision}
