@@ -29,6 +29,8 @@ export interface J5ReadSource<A> {
   readonly error: string | null;
   /** Set when the read failed because the server doesn't share it with the connection's person. */
   readonly notShared?: true;
+  /** Cached approvals must disappear when a device or its read loses access. */
+  readonly accessDenied?: true;
   readonly refreshing: boolean;
   /** Set when the source is unsupported because the connection is a guest's, not for the server's age. */
   readonly guest?: true;
@@ -54,7 +56,8 @@ export function resolveJ5ReadSource<A>(input: {
   const connected = input.phase === "connected";
   const data = Option.getOrNull(AsyncResult.value(input.result));
   const failure = input.result._tag === "Failure" ? Cause.squash(input.result.cause) : null;
-  const { code, message } = (failure ?? {}) as {
+  const { _tag, code, message } = (failure ?? {}) as {
+    readonly _tag?: unknown;
     readonly code?: unknown;
     readonly message?: unknown;
   };
@@ -86,6 +89,9 @@ export function resolveJ5ReadSource<A>(input: {
           : // oxlint-disable-next-line t3code/no-untranslated-copy -- stands in for an error's own (English) message in read-model data
             "The environment request failed.",
     ...(notShared ? { notShared: true as const } : {}),
+    ...(notShared || input.phase === "blocked" || _tag === "EnvironmentAuthorizationError"
+      ? { accessDenied: true as const }
+      : {}),
     refreshing: connected && input.result.waiting,
     ...(input.guest === true ? { guest: true as const } : {}),
     ...(status === "offline" && input.reconnecting === true ? { reconnecting: true as const } : {}),

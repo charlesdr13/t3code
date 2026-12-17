@@ -170,21 +170,18 @@ it.effect("a Collaborator on a seat alone receives and answers that seat's appro
       { scope: { kind: "thread", threadId: SEAT }, level: "collaborator" },
     ]);
     const { reads, actions } = yield* handlersFor(onSeat);
-    const listed = yield* reads["j5.crews.listRuntimeRequests"]();
+    const list = reads["j5.crews.listRuntimeRequests"]();
+    const listed = yield* list;
     assert.deepStrictEqual(
       listed.requests.map((request) => request.threadId),
       [SEAT],
     );
-    assert.strictEqual(
-      yield* outcome(
-        actions["j5.crews.respondRuntimeRequest"]({
-          threadId: SEAT,
-          requestId: RuntimeRequestId.make("request:seat"),
-          decision: "accept",
-        }),
-      ),
-      "allowed",
-    );
+    const answer = actions["j5.crews.respondRuntimeRequest"]({
+      threadId: SEAT,
+      requestId: RuntimeRequestId.make("request:seat"),
+      decision: "accept",
+    });
+    assert.strictEqual(yield* outcome(answer), "allowed");
     // The Captain's own roster is not theirs to decide.
     assert.match(
       yield* outcome(
@@ -192,6 +189,14 @@ it.effect("a Collaborator on a seat alone receives and answers that seat's appro
       ),
       /^refused/,
     );
+    // The same connection loses the host's approval when its seat becomes read-only.
+    yield* (yield* Access).setLevel({
+      personId: onSeat.personId,
+      scope: { kind: "thread", threadId: SEAT },
+      level: "viewer",
+    });
+    assert.deepStrictEqual((yield* list).requests, []);
+    assert.match(yield* outcome(answer), /^refused: You cannot write to this thread/);
   }).pipe(Effect.provide(conversationLayer)),
 );
 

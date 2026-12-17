@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
+import {
+  AuthOrchestrationReadScope,
+  EnvironmentAuthorizationError,
+  EnvironmentId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import type { CrewRuntimeRequestItem } from "@t3tools/contracts/j5";
+import { resolveJ5ReadSource } from "./readSources.ts";
 
 import {
   crewApprovalReadPlan,
@@ -70,6 +80,36 @@ describe("Crew seat approvals in the Inbox", () => {
       [envA, "a2"],
       [envB, "a9"],
     ]);
+  });
+
+  it("keeps a reconnecting host's approval read-only and drops it when access is refused", () => {
+    const result = AsyncResult.success({ requests: [item("host-request")] });
+    const host = { environmentId: envB, environmentLabel: "Host", result };
+    const offline = {
+      isReady: true,
+      sources: [resolveJ5ReadSource({ ...host, phase: "backoff", reconnecting: true })],
+    };
+    const asks = { count: 0, incomplete: false };
+    expect(mergeCrewRuntimeRequestSources(offline)).toMatchObject([
+      { environmentId: envB, environmentLabel: "Host", sourceReady: false },
+    ]);
+    expect(inboxBellCount(asks, offline)).toEqual({ count: 1, incomplete: true });
+    const denied = new EnvironmentAuthorizationError({
+      message: "Access denied",
+      requiredScope: AuthOrchestrationReadScope,
+    });
+    for (const source of [
+      resolveJ5ReadSource({ ...host, phase: "blocked" }),
+      resolveJ5ReadSource({
+        ...host,
+        phase: "connected",
+        result: AsyncResult.failure(Cause.fail(denied), { previousSuccess: Option.some(result) }),
+      }),
+    ]) {
+      const refused = { isReady: true, sources: [source] };
+      expect(mergeCrewRuntimeRequestSources(refused)).toEqual([]);
+      expect(inboxBellCount(asks, refused).count).toBe(0);
+    }
   });
 
   it("hands the composer's approval UI a live approval with only the fields it has", () => {

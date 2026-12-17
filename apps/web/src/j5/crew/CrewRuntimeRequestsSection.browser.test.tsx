@@ -63,6 +63,9 @@ import { CrewRuntimeRequestsSection } from "./CrewRuntimeRequestsSection";
 
 const request = (environmentId: EnvironmentId, id: string): ScopedCrewRuntimeRequest => ({
   environmentId,
+  environmentLabel: environmentId,
+  connected: true,
+  sourceReady: true,
   threadId: ThreadId.make(`thread:${id}`),
   requestId: RuntimeRequestId.make(id),
   crewInstanceId: "crew:1",
@@ -77,13 +80,19 @@ const request = (environmentId: EnvironmentId, id: string): ScopedCrewRuntimeReq
 it("lets each seat's approval be answered only where this session may operate", async () => {
   await using screen = await render(
     <CrewRuntimeRequestsSection
-      requests={[request(OPERABLE, "req:operable"), request(READ_ONLY, "req:read-only")]}
+      requests={[
+        request(OPERABLE, "req:operable"),
+        request(READ_ONLY, "req:read-only"),
+        { ...request(OPERABLE, "req:offline"), connected: false, sourceReady: false },
+      ]}
+      projectNameOf={() => undefined}
       onOpenThread={() => undefined}
     />,
   );
   const approve = (id: string) =>
     screen.container.querySelector<HTMLButtonElement>(`[data-request="${id}"]`)!;
   expect(approve("req:read-only").disabled).toBe(true);
+  expect(approve("req:offline").disabled).toBe(true);
   expect(approve("req:operable").disabled).toBe(false);
 
   await act(() => approve("req:operable").click());

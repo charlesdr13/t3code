@@ -27,12 +27,13 @@ const itemKey = (request: ScopedCrewRuntimeRequest) =>
  */
 export function CrewRuntimeRequestsSection(props: {
   readonly requests: ReadonlyArray<ScopedCrewRuntimeRequest>;
+  readonly projectNameOf: (request: ScopedCrewRuntimeRequest) => string | undefined;
   readonly onOpenThread: (request: ScopedCrewRuntimeRequest) => void;
 }) {
   const gt = useGT();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (props.requests.length === 0) return null;
+  if (props.requests.length === 0 && error === null) return null;
 
   const submit = async (request: ScopedCrewRuntimeRequest, decision: ProviderApprovalDecision) => {
     setBusyKey(itemKey(request));
@@ -73,6 +74,7 @@ export function CrewRuntimeRequestsSection(props: {
           <CrewRuntimeRequestRow
             key={itemKey(request)}
             request={request}
+            project={props.projectNameOf(request)}
             responding={busyKey === itemKey(request)}
             onOpenThread={props.onOpenThread}
             onRespond={submit}
@@ -86,6 +88,7 @@ export function CrewRuntimeRequestsSection(props: {
 /** One seat's approval. Its environment's session decides whether this client may answer it. */
 function CrewRuntimeRequestRow(props: {
   readonly request: ScopedCrewRuntimeRequest;
+  readonly project: string | undefined;
   readonly responding: boolean;
   readonly onOpenThread: (request: ScopedCrewRuntimeRequest) => void;
   readonly onRespond: (
@@ -108,12 +111,19 @@ function CrewRuntimeRequestRow(props: {
         </Badge>
         <button
           type="button"
+          disabled={!request.connected}
           className="min-w-0 truncate text-muted-foreground underline-offset-2 hover:underline"
           onClick={() => props.onOpenThread(request)}
         >
           {request.threadTitle}
         </button>
       </div>
+      <p className="mt-1 wrap-anywhere text-muted-foreground">
+        {props.project ? `${props.project} · ` : ""}
+        {request.connected
+          ? request.environmentLabel
+          : gt("{environment} (offline)", { environment: request.environmentLabel })}
+      </p>
       {/* Shaped like upstream's approval from a child thread (ChildThreadApprovals). */}
       <pre
         aria-label={gt("{requestKind} approval", { requestKind: approval.requestKind })}
@@ -129,7 +139,7 @@ function CrewRuntimeRequestRow(props: {
           presentation="inline"
           requestId={request.requestId}
           isResponding={props.responding}
-          canRespond={canRespond}
+          canRespond={request.sourceReady && canRespond}
           options={request.options}
           onRespondToApproval={(_requestId, decision) => props.onRespond(request, decision)}
         />

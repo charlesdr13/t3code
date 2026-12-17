@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   ProjectId,
   RuntimeRequestId,
   ThreadId,
@@ -75,6 +76,7 @@ const projectionOf = (
       projectId: ProjectId.make("project:crew-requests"),
       title: `Thread ${threadId}`,
       archivedAt: null,
+      deletedAt: null,
     },
     runtimeRequests,
     turnItems,
@@ -317,6 +319,64 @@ it.effect(
         assert.lengthOf(threads.dispatched, 1);
       }).pipe(Effect.provide(provideService(context, threads)));
     }).pipe(Effect.scoped),
+);
+
+it.effect("lists and answers a seat on its host, never through a remote roster pointer", () =>
+  Effect.gen(function* () {
+    const context = yield* setup;
+    const threads = makeThreads();
+    const instances = Context.get(context, AgentCrewInstanceService);
+    const otherMachine = EnvironmentId.make("other");
+    yield* instances.addMembers("crew:requests", [
+      {
+        ...seatOf("away", strangerThread),
+        host: { environmentId: otherMachine, projectId: ProjectId.make("away") },
+      },
+    ]);
+    yield* Effect.gen(function* () {
+      const service = yield* CrewRuntimeRequestService;
+      const respond = (n: number) =>
+        service.respond(answer("req:stranger", strangerThread, "accept", n));
+      // A matching thread id here does not make this machine the host.
+      assert.deepStrictEqual(
+        (yield* service.list).map((item) => item.seat),
+        ["builder"],
+      );
+      assert.equal((yield* Effect.flip(respond(1)))._tag, "CrewRuntimeRequestNotFoundError");
+
+      yield* instances.recordHostSeat({
+        threadId: strangerThread,
+        participantId: participantIdForThread(strangerThread),
+        crewInstanceId: "crew:elsewhere",
+        crewDisplayName: "Build Crew",
+        seatName: "tester",
+        captainEnvironmentId: otherMachine,
+        captainParticipantId: participantIdForThread(captainThread),
+        captainThreadId: captainThread,
+        roster: [],
+        createdAt: DateTime.formatIso(at),
+      });
+      const hosted = (yield* service.list).filter((item) => item.threadId === strangerThread);
+      assert.deepStrictEqual(
+        hosted.map((item) => [item.crewInstanceId, item.crewName, item.seat, item.projectId]),
+        [["crew:elsewhere", "Build Crew", "tester", "project:crew-requests"]],
+      );
+      yield* instances.setHostSeatRetired(strangerThread, DateTime.formatIso(at));
+      assert.deepStrictEqual(
+        (yield* service.list).map((item) => item.seat),
+        ["builder"],
+      );
+      assert.equal((yield* Effect.flip(respond(2)))._tag, "CrewRuntimeRequestNotFoundError");
+      yield* instances.setHostSeatRetired(strangerThread, null);
+      yield* respond(3);
+      assert.equal((yield* Effect.flip(respond(4)))._tag, "CrewRuntimeRequestConflictError");
+      assert.deepStrictEqual(
+        (yield* service.list).map((item) => item.seat),
+        ["builder"],
+      );
+      assert.lengthOf(threads.dispatched, 1);
+    }).pipe(Effect.provide(provideService(context, threads)));
+  }).pipe(Effect.scoped),
 );
 
 it.effect("answers only what it lists, and forgets a retired Crew's seats", () =>

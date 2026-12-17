@@ -9,6 +9,7 @@ import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { inboxAnswerableApprovals } from "@t3tools/shared/j5/crewRuntimeRequests";
@@ -17,14 +18,15 @@ import {
   ThreadManagementService,
   ThreadManagementProviderInstanceDisabledError,
 } from "../../orchestration-v2/ThreadManagementService.ts";
-import { AgentCrewInstanceService, type AgentCrewInstance } from "./AgentCrewInstanceService.ts";
 import { getThreadRecordsIfPresent } from "./threadProjectionReads.ts";
 import { makeNativeQuestionInboxRead } from "./nativeQuestionInboxRead.ts";
 
 /** A seat's thread, and the Crew that holds the seat. */
 interface CrewSeatThread {
   readonly threadId: ThreadId;
-  readonly crew: AgentCrewInstance;
+  readonly crewInstanceId: string;
+  readonly crewName: string;
+  readonly projectId: string | null;
   readonly seat: string;
 }
 
@@ -102,7 +104,7 @@ export class CrewRuntimeRequestService extends Context.Service<
 export const layer = Layer.effect(
   CrewRuntimeRequestService,
   Effect.gen(function* () {
-    const crews = yield* AgentCrewInstanceService;
+    const sql = yield* SqlClient.SqlClient;
     const threads = yield* ThreadManagementService;
     const questions = yield* makeNativeQuestionInboxRead;
 
@@ -110,21 +112,29 @@ export const layer = Layer.effect(
      * One entry per seat thread, even when more than one Crew record names it. A thread that
      * captains any live Crew is left out: the person answers it in place.
      */
-    const liveSeatThreads = crews.listLive().pipe(
-      Effect.map((live) => {
-        const captains = new Set(live.map((crew) => crew.captainThreadId));
-        const seats = new Map<ThreadId, CrewSeatThread>();
-        for (const crew of live)
-          for (const member of crew.members)
-            if (!captains.has(member.threadId) && !seats.has(member.threadId))
-              seats.set(member.threadId, {
-                threadId: member.threadId,
-                crew,
-                seat: member.seatName,
-              });
-        return seats;
-      }),
-    );
+    const liveSeatThreads = Effect.gen(function* () {
+      // Only the host owns the approval. A remote roster pointer can name a different thread here.
+      const rows = yield* sql<CrewSeatThread>`
+        WITH live AS (
+          SELECT id, display_name, project_id, captain_thread_id, created_at
+          FROM j5_agent_crew_instance WHERE archived_at IS NULL
+        ), seats AS (
+          SELECT m.thread_id, m.seat_name, c.id AS crew_id, c.display_name, c.project_id, c.created_at
+          FROM j5_agent_crew_member m JOIN live c ON c.id = m.crew_instance_id
+          WHERE m.host_environment_id IS NULL
+          UNION ALL
+          SELECT thread_id, seat_name, crew_instance_id, crew_display_name, NULL, created_at
+          FROM j5_crew_host_seat WHERE retired_at IS NULL
+        )
+        SELECT thread_id AS threadId, seat_name AS seat, crew_id AS crewInstanceId,
+          display_name AS crewName, project_id AS projectId
+        FROM seats WHERE thread_id NOT IN (SELECT captain_thread_id FROM live)
+        ORDER BY created_at, crew_id
+      `;
+      const seats = new Map<ThreadId, CrewSeatThread>();
+      for (const row of rows) if (!seats.has(row.threadId)) seats.set(row.threadId, row);
+      return seats;
+    });
 
     /**
      * A reserved seat may have no thread yet, and an archived one takes no answers; both read as
@@ -135,7 +145,11 @@ export const layer = Layer.effect(
         turnItemTypes: ["approval_request"],
       }).pipe(
         Effect.map((projection) =>
-          projection !== null && projection.thread.archivedAt === null ? projection : null,
+          projection !== null &&
+          projection.thread.archivedAt === null &&
+          projection.thread.deletedAt === null
+            ? projection
+            : null,
         ),
       );
 
@@ -151,11 +165,8 @@ export const layer = Layer.effect(
                 ? []
                 : inboxAnswerableApprovals(projection).map((approval) => ({
                     ...approval,
-                    threadId: entry.threadId,
-                    crewInstanceId: entry.crew.id,
-                    crewName: entry.crew.displayName,
-                    projectId: entry.crew.projectId,
-                    seat: entry.seat,
+                    ...entry,
+                    projectId: entry.projectId ?? projection.thread.projectId,
                     threadTitle: projection.thread.title,
                   })),
             ),

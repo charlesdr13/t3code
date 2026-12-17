@@ -140,6 +140,9 @@ const fixture = Effect.gen(function* () {
               [READS.listCrewProposals]: answer(READS.listCrewProposals, () =>
                 Effect.succeed({ proposals: [] }),
               ),
+              [READS.listCrewRuntimeRequests]: answer(READS.listCrewRuntimeRequests, () =>
+                Effect.succeed({ requests: [] }),
+              ),
               [READS.listPeers]: answer(READS.listPeers, () =>
                 Effect.fail(
                   new J5ActionError({ code: "SqlError", message: "Listing peers failed." }),
@@ -296,6 +299,15 @@ it.effect("reads again when the server says a read's own revision moved, and onl
     yield* move("crew");
     yield* rereadTo(proposals, READS.listCrewProposals, 2);
     expect(readsOf(READS.readOpenInboxCount)).toBe(2);
+
+    // A writer can lose access to one seat while still writing to another on the same host.
+    const requests = atoms.crewRuntimeRequests({ environmentId: bravoId, input: {} });
+    yield* AtomRegistry.mount(registry, requests);
+    yield* AtomRegistry.getResult(registry, requests);
+    yield* move("sharing");
+    yield* rereadTo(requests, READS.listCrewRuntimeRequests, 2);
+    yield* move("runtimeRequests");
+    yield* rereadTo(requests, READS.listCrewRuntimeRequests, 3);
 
     // The peer list has no timer: a peer's heartbeat, error or backlog moves its own revision.
     yield* settle(peers);
