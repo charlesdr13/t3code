@@ -29,6 +29,8 @@ import { loadModelManifest } from "./modelTier.ts";
 import { expand } from "./plan.ts";
 import type { Task } from "./schedule.ts";
 
+const isCodexAuthError = Schema.is(CodexAuthError);
+
 const MAIN_COMMITS = [
   "chore: update dependencies",
   "fix(server): retry provider start once on ENOENT",
@@ -103,7 +105,7 @@ const runOne = async (task: Task) => {
         harness === "codex" ? await runCodex(sample, options) : await runClaude(sample, options);
       codexAuth = run.codexAuth;
     } catch (cause) {
-      if (Schema.is(CodexAuthError)(cause)) codexAuth = cause.classification;
+      if (isCodexAuthError(cause)) codexAuth = cause.classification;
       error = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
     } finally {
       await Effect.runPromise(Scope.close(deviceScope, Exit.void));
