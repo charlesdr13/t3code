@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * A fake `t3-code` MCP server: real tool names, descriptions and schemas from source, results
- * from the case's mocks. One server per run; each sample has its own path, `/mcp/<sampleId>`.
+ * from the case's mocks. Each sample starts a server with its own path, `/mcp/<sampleId>`.
  * It answers streamable-HTTP JSON-RPC with plain JSON responses and never opens a stream.
  * `/hook/<sampleId>` serves the sample's Codex PreToolUse hook, which runs as a separate process.
  */
@@ -15,7 +15,12 @@ export type McpSample = {
   readonly effort: string;
   readonly catalog: Catalog;
   /** Every T3 call the server answered, in order. */
-  readonly answered: Array<{ readonly tool: string; readonly input: unknown }>;
+  readonly answered: Array<{
+    readonly tool: string;
+    readonly input: unknown;
+    result?: unknown;
+    isError?: boolean;
+  }>;
   /** The hook's reply for one PreToolUse input. */
   hook?: (input: Readonly<Record<string, unknown>>) => Promise<unknown>;
 };
@@ -68,8 +73,11 @@ export const startMcpServer = async () => {
         case "tools/call": {
           const name = String(message.params?.name ?? "");
           const input = isRecord(message.params?.arguments) ? message.params.arguments : {};
-          entry.answered.push({ tool: name, input });
+          const call: McpSample["answered"][number] = { tool: name, input };
+          entry.answered.push(call);
           void t3Result(entry.sample, name, input, entry).then(({ value, isError }) => {
+            call.result = value;
+            call.isError = isError;
             const text = typeof value === "string" ? value : JSON.stringify(value);
             reply({ content: [{ type: "text", text }], isError });
           });

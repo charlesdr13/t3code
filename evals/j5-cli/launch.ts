@@ -1,184 +1,136 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
-/**
- * Host side of the CLI eval: builds the pinned image, starts the egress proxy on an internal Docker
- * network, and runs commands in a container that can reach only the model providers. See README.md.
- */
-import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
+import { init, request, root, serve } from "./connection.ts";
+import { build, dockerPool, login, removeOrphans } from "./docker.ts";
+import { decodeManifest, jsonSchema } from "./manifest.ts";
+import { createScheduler } from "./scheduler.ts";
+import { prepare } from "./source.ts";
 
-const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+const here = import.meta.dirname;
 const repo = NodePath.resolve(here, "../..");
-const dockerfile = NodeFS.readFileSync(NodePath.join(here, "Dockerfile"), "utf8");
-const pinned = (name: string) =>
-  new RegExp(`ARG ${name}=(\\S+)`).exec(dockerfile)?.[1] ?? "unknown";
-const image = `j5-eval-cli:claude-${pinned("CLAUDE_CODE_VERSION")}-codex-${pinned("CODEX_VERSION")}`;
-// Names carry this checkout's hash so evals in two worktrees never share a network or proxy.
-const id = NodeCrypto.createHash("sha256").update(repo).digest("hex").slice(0, 8);
-const network = `j5-eval-${id}-internal`;
-const proxy = `j5-eval-${id}-egress`;
-const codexVolume = "j5-eval-codex-home";
-const ALLOW = ["api.anthropic.com", "chatgpt.com", "auth.openai.com"];
-
-const docker = (args: ReadonlyArray<string>, options: { quiet?: boolean } = {}) => {
-  const result = NodeChildProcess.spawnSync("docker", args, {
-    stdio: options.quiet ? "pipe" : "inherit",
-    encoding: "utf8",
-  });
-  return { status: result.status ?? 1, stdout: result.stdout ?? "" };
-};
-const exists = (kind: "network" | "container", name: string) =>
-  docker([kind, "inspect", name], { quiet: true }).status === 0;
-
-const build = () => {
-  const uid = String(process.getuid?.() ?? 1000);
-  if (docker(["build", "--build-arg", `UID=${uid}`, "-t", image, here]).status !== 0)
-    process.exit(1);
-};
-
-const up = () => {
-  if (docker(["image", "inspect", image], { quiet: true }).status !== 0) build();
-  if (!exists("network", network)) docker(["network", "create", "--internal", network]);
-  if (exists("container", proxy)) return;
-  const started = docker([
-    "run",
-    "-d",
-    "--name",
-    proxy,
-    "--network",
-    "bridge",
-    "-e",
-    `EGRESS_ALLOW=${ALLOW.join(",")}`,
-    "-v",
-    `${NodePath.join(here, "egress-proxy.ts")}:/proxy.ts:ro`,
-    image,
-    "node",
-    "/proxy.ts",
-  ]);
-  if (started.status !== 0) process.exit(1);
-  docker(["network", "connect", network, proxy]);
-};
-
-const down = () => {
-  if (exists("container", proxy)) docker(["rm", "-f", proxy], { quiet: true });
-  if (exists("network", network)) docker(["network", "rm", network], { quiet: true });
-};
-
-let calls = 0;
-/** Runs one command in a fresh runner container on the internal network; resolves its exit code. */
-const inContainer = async (command: ReadonlyArray<string>, interactive: boolean) => {
-  up();
-  const out = NodePath.join(repo, "evals/runs");
-  NodeFS.mkdirSync(out, { recursive: true });
-  const envFile = NodePath.join(NodeOS.tmpdir(), `j5-eval-${id}-${process.pid}-${calls++}.env`);
-  const commit = NodeChildProcess.spawnSync(
-    "git",
-    ["-C", repo, "describe", "--always", "--dirty"],
-    {
-      encoding: "utf8",
+const daemon = async () => {
+  const configFile = NodePath.join(root, "config.json");
+  const config = NodeFS.existsSync(configFile)
+    ? (JSON.parse(NodeFS.readFileSync(configFile, "utf8")) as {
+        host?: number;
+        claude?: number;
+        haiku?: number;
+      })
+    : {};
+  const budget = {
+    host: config.host ?? 4,
+    claude: config.claude ?? 2,
+    haiku: config.haiku ?? 4,
+    codex: 1,
+  };
+  if (Object.values(budget).some((n) => !Number.isSafeInteger(n) || n < 1))
+    throw new Error("Capacity limits must be positive integers.");
+  let tokenFile: string | undefined;
+  const marker = NodePath.join(root, "running");
+  const scheduler = createScheduler(
+    root,
+    budget,
+    (run) => {
+      if (!tokenFile || !NodeFS.readFileSync(tokenFile, "utf8").trim())
+        throw new Error("Set CLAUDE_TOKEN_FILE for the shell simulator.");
+      NodeFS.writeFileSync(marker, "");
+      return dockerPool(run, tokenFile);
     },
-  ).stdout.trim();
-  const lines = [
-    `HTTPS_PROXY=http://${proxy}:3128`,
-    `https_proxy=http://${proxy}:3128`,
-    `EVAL_COMMIT=${commit || "unknown"}`,
-  ];
-  const tokenFile = process.env.CLAUDE_TOKEN_FILE;
-  if (tokenFile) {
-    lines.push(`CLAUDE_CODE_OAUTH_TOKEN=${NodeFS.readFileSync(tokenFile, "utf8").trim()}`);
-  }
-  NodeFS.writeFileSync(envFile, `${lines.join("\n")}\n`, { mode: 0o600 });
-  const child = NodeChildProcess.spawn(
-    "docker",
-    [
-      "run",
-      "--rm",
-      ...(interactive ? ["-it"] : ["-i"]),
-      "--network",
-      network,
-      "--env-file",
-      envFile,
-      // The checkout keeps its own path, so pnpm's links and source imports resolve unchanged.
-      "-v",
-      `${repo}:${repo}:ro`,
-      "-v",
-      `${out}:${out}`,
-      "-v",
-      `${codexVolume}:/home/user/.codex`,
-      "-w",
-      repo,
-      image,
-      ...command,
-    ],
-    { stdio: "inherit" },
+    (run, event) => {
+      if (event === "final")
+        void NodeFS.promises.rm(NodePath.join(run.dir, "source"), { recursive: true, force: true });
+      if (!scheduler.busy()) NodeFS.rmSync(marker, { force: true });
+    },
   );
-  try {
-    return await new Promise<number>((resolve) => child.on("exit", (code) => resolve(code ?? 1)));
-  } finally {
-    NodeFS.rmSync(envFile, { force: true });
-  }
+  await serve(
+    (message) => {
+      tokenFile = message.tokenFile;
+      if (message.command === "submit")
+        return scheduler.submit({ ...message.inputs, capacity: budget });
+      return scheduler.handle(message.command, message.id, message.jobId, message.caseId);
+    },
+    scheduler.busy,
+    async () => {
+      if (NodeFS.existsSync(marker)) {
+        await removeOrphans();
+        NodeFS.rmSync(marker);
+      }
+    },
+  );
 };
 
-/**
- * `run`: with `--shards n`, n containers each run every n-th case, so samples run in parallel with
- * their own checkout and Claude home; the Codex login volume is shared, as on one machine.
- */
-const run = async (flags: ReadonlyArray<string>) => {
-  const runner = ["node", NodePath.join(here, "run.ts")];
-  const at = flags.indexOf("--shards");
-  const shards = at === -1 ? 1 : Number(flags[at + 1]);
-  const rest = at === -1 ? flags : flags.toSpliced(at, 2);
-  if (shards <= 1) return inContainer([...runner, ...rest], false);
-  const outAt = rest.indexOf("--out");
-  const out = rest[outAt + 1];
-  if (outAt === -1 || out === undefined) throw new Error("Pass --out <dir>.");
-  const codes = await Promise.all(
-    Array.from({ length: shards }, (_, i) =>
-      inContainer(
-        [
-          ...runner,
-          ...rest.toSpliced(outAt, 2),
-          "--shard",
-          `${i}/${shards}`,
-          "--out",
-          `${out}/shard-${i}`,
-        ],
-        false,
-      ),
-    ),
-  );
-  const merged = await inContainer([...runner, ...rest, "--merge"], false);
-  return Math.max(merged, ...codes);
-};
-
-const [command, ...rest] = process.argv.slice(2);
-const passed = rest[0] === "--" ? rest.slice(1) : rest;
-switch (command) {
-  case "build":
-    build();
-    break;
-  case "down":
-    down();
-    break;
-  case "login-codex":
-    process.exit(await inContainer(["codex", "login", "--device-auth"], true));
-    break;
-  case "logs":
-    docker(["logs", proxy]);
-    break;
-  case "exec":
-    process.exit(await inContainer(passed, process.stdin.isTTY === true));
-    break;
-  case "run":
-    process.exit(await run(passed));
-    break;
-  default:
-    console.error(
-      "Usage: launch.ts build | login-codex | run -- <flags> | exec -- <cmd> | logs | down",
+const cli = async () => {
+  init();
+  const [command, ...args] = process.argv.slice(2);
+  const tokenFile = process.env.CLAUDE_TOKEN_FILE
+    ? NodePath.resolve(process.env.CLAUDE_TOKEN_FILE)
+    : undefined;
+  if (command === "daemon" && process.send) {
+    await daemon();
+    process.send({ ready: true });
+    return;
+  }
+  if (command === "schema" && !args.length) return jsonSchema();
+  if (command === "build" && !args.length) return build(here);
+  if (command === "login-codex" && !args.length) return login(here);
+  if (
+    (command === "run" || command === "dry-run") &&
+    args.length === 2 &&
+    args[0] === "--manifest" &&
+    args[1]
+  ) {
+    const manifest = decodeManifest(
+      JSON.parse(NodeFS.readFileSync(args[1] === "-" ? 0 : args[1], "utf8")),
     );
-    process.exit(2);
+    const runId = NodeCrypto.randomUUID();
+    const dir = NodePath.join(root, runId);
+    NodeFS.mkdirSync(dir);
+    try {
+      const prepared = prepare(repo, dir, manifest, process.env.EVAL_GIT_REMOTE ?? "origin");
+      if (command === "dry-run") return prepared;
+      if (!tokenFile || !NodeFS.readFileSync(tokenFile, "utf8").trim())
+        throw new Error("Set CLAUDE_TOKEN_FILE for the shell simulator.");
+      const image = await build(NodePath.join(dir, "source/evals/j5-cli"));
+      const inputs = {
+        ...prepared,
+        ...image,
+        request: manifest,
+        runId,
+        submittedAt: new Date().toISOString(),
+      };
+      return await request({ command: "submit", inputs, tokenFile });
+    } finally {
+      if (!NodeFS.existsSync(NodePath.join(dir, "manifest.json")))
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const [id, jobId, caseId] = args;
+  if (
+    id &&
+    ((command === "case" && args.length === 3) ||
+      ((command === "status" ||
+        command === "failures" ||
+        command === "pause" ||
+        command === "resume" ||
+        command === "cancel") &&
+        args.length === 1))
+  ) {
+    return request({ command, id, jobId, caseId, tokenFile });
+  }
+  throw new Error(
+    "Usage: evals run|dry-run --manifest <file|-> | schema | build | login-codex | status|failures|pause|resume|cancel <run> | case <run> <job> <case>",
+  );
+};
+
+try {
+  const output = await cli();
+  if (output !== undefined) console.log(JSON.stringify(output));
+} catch (cause) {
+  const error = cause instanceof Error ? cause.message : String(cause);
+  if (process.send) process.send({ error });
+  else console.error(JSON.stringify({ error }));
+  process.exitCode = 1;
 }
