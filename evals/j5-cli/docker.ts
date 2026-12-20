@@ -155,6 +155,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
             (cause instanceof Error ? cause.message : String(cause))
               .replaceAll(token, "[redacted]")
               .slice(-2000),
+          { cause },
         );
       }
     },

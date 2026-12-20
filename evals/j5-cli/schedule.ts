@@ -49,7 +49,7 @@ export const record = (c: Cell, row: Result) => {
   }
 };
 
-export const queue = (plan: Plan, rows: readonly Row[] = []) => {
+export const queue = (plan: Pick<Plan, "jobs">, rows: readonly Row[] = []) => {
   const jobs = plan.jobs.map(({ cases, ...settings }) => ({
     settings,
     cells: cases.map((item): Cell => ({

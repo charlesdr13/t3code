@@ -7,19 +7,19 @@ import { init, request, root, serve } from "./connection.ts";
 import { build, dockerPool, login, removeOrphans } from "./docker.ts";
 import { decodeManifest, jsonSchema } from "./manifest.ts";
 import { createScheduler } from "./scheduler.ts";
+import { exportRun, integrations, type Config } from "./integrations.ts";
+import { restore } from "./records.ts";
 import { prepare } from "./source.ts";
 
 const here = import.meta.dirname;
 const repo = NodePath.resolve(here, "../..");
+const configuration = (): Config => {
+  const file = NodePath.join(root, "config.json");
+  return NodeFS.existsSync(file) ? JSON.parse(NodeFS.readFileSync(file, "utf8")) : {};
+};
 const daemon = async () => {
-  const configFile = NodePath.join(root, "config.json");
-  const config = NodeFS.existsSync(configFile)
-    ? (JSON.parse(NodeFS.readFileSync(configFile, "utf8")) as {
-        host?: number;
-        claude?: number;
-        haiku?: number;
-      })
-    : {};
+  const config = configuration();
+  const publish = integrations(config);
   const budget = {
     host: config.host ?? 4,
     claude: config.claude ?? 2,
@@ -40,6 +40,7 @@ const daemon = async () => {
       return dockerPool(run, tokenFile);
     },
     (run, event) => {
+      publish(run, event);
       if (event === "final")
         void NodeFS.promises.rm(NodePath.join(run.dir, "source"), { recursive: true, force: true });
       if (!scheduler.busy()) NodeFS.rmSync(marker, { force: true });
@@ -94,10 +95,26 @@ const cli = async () => {
       if (!tokenFile || !NodeFS.readFileSync(tokenFile, "utf8").trim())
         throw new Error("Set CLAUDE_TOKEN_FILE for the shell simulator.");
       const image = await build(NodePath.join(dir, "source/evals/j5-cli"));
+      for (const job of prepared.plan.jobs) {
+        if (
+          job.baseline &&
+          job.baseline.cliVersion !== "unknown" &&
+          job.baseline.cliVersion !== image.versions[job.harness]
+        ) {
+          throw new Error(
+            job.jobId +
+              " baseline CLI " +
+              job.baseline.cliVersion +
+              " differs from " +
+              image.versions[job.harness],
+          );
+        }
+      }
       const inputs = {
         ...prepared,
         ...image,
         request: manifest,
+        notifyTo: process.env.EVAL_NOTIFY_TO,
         runId,
         submittedAt: new Date().toISOString(),
       };
@@ -108,6 +125,14 @@ const cli = async () => {
     }
   }
   const [id, jobId, caseId] = args;
+  if (command === "export" && args.length === 1 && id && /^[a-f0-9-]{36}$/.test(id)) {
+    const { clickHouse } = configuration();
+    if (!clickHouse) throw new Error("ClickHouse is not configured.");
+    const run = restore(NodePath.join(root, id));
+    if (!["completed", "paused", "stopped", "cancelled"].includes(run.state))
+      throw new Error("Pause or finish the run before exporting.");
+    return exportRun(run, clickHouse);
+  }
   if (
     id &&
     ((command === "case" && args.length === 3) ||
@@ -121,7 +146,7 @@ const cli = async () => {
     return request({ command, id, jobId, caseId, tokenFile });
   }
   throw new Error(
-    "Usage: evals run|dry-run --manifest <file|-> | schema | build | login-codex | status|failures|pause|resume|cancel <run> | case <run> <job> <case>",
+    "Usage: evals run|dry-run --manifest <file|-> | schema | build | login-codex | status|failures|pause|resume|cancel|export <run> | case <run> <job> <case>",
   );
 };
 

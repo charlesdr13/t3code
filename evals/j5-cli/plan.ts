@@ -11,6 +11,7 @@ type Prior = {
   jobId?: string;
   id: string;
   model: string;
+  cliVersion?: string;
   harness: string;
   catalog?: string;
   pass: boolean;
@@ -27,11 +28,20 @@ const comparison = (job: Job, model: string) => {
     .map((line) => JSON.parse(line) as Prior)
     .filter((row) => jobId === undefined || row.jobId === jobId);
   if (new Set(rows.map((row) => row.jobId)).size > 1) throw new Error("Choose one baseline jobId.");
+  if (rows.some((row) => row.model !== model))
+    throw new Error(
+      "Baseline used " +
+        [...new Set(rows.map((row) => row.model))].join(", ") +
+        " but this job uses " +
+        model +
+        ". Pin a matching model.",
+    );
+  const cliVersions = [...new Set(rows.map((row) => row.cliVersion ?? "unknown"))];
+  if (cliVersions.length > 1) throw new Error("Baseline mixes CLI versions.");
   if (
     rows.length === 0 ||
     rows.some(
       (row) =>
-        row.model !== model ||
         row.harness !== job.harness ||
         (row.catalog ?? "j5") !== (job.catalog ?? "j5") ||
         typeof row.id !== "string" ||
@@ -51,6 +61,7 @@ const comparison = (job: Job, model: string) => {
     rates,
     sha256: NodeCrypto.createHash("sha256").update(data).digest("hex"),
     jobId: rows[0]?.jobId,
+    cliVersion: cliVersions[0]!,
   };
 };
 
@@ -96,13 +107,23 @@ export const expand = (request: Manifest) => {
       samples: samples ?? null,
       minSamples: cases.length * (samples ?? 2),
       maxSamples: cases.length * (samples ?? 3),
-      baseline: baseline ? { sha256: baseline.sha256, jobId: baseline.jobId } : null,
+      baseline: baseline
+        ? { sha256: baseline.sha256, jobId: baseline.jobId, cliVersion: baseline.cliVersion }
+        : null,
       cases,
     };
   });
   if (request.stopOnRegression && !jobs.some((job) => job.baseline))
     throw new Error("stopOnRegression requires a baseline.");
-  return { protocol: 1, jobs, stopOnRegression: request.stopOnRegression ?? false };
+  return {
+    protocol: 1,
+    modelManifest: {
+      source: "bundled",
+      sha256: NodeCrypto.createHash("sha256").update(JSON.stringify(models)).digest("hex"),
+    },
+    jobs,
+    stopOnRegression: request.stopOnRegression ?? false,
+  };
 };
 export type Plan = ReturnType<typeof expand>;
 export type ResolvedJob = Plan["jobs"][number];

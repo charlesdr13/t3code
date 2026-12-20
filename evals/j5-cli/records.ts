@@ -7,6 +7,7 @@ import { done, failed, queue, regression, type Capacity, type Row, type Task } f
 import { emptyUsage, type Usage } from "./usage.ts";
 
 export type Inputs = ReturnType<typeof prepare> & {
+  notifyTo?: string | undefined;
   request: Manifest;
   runId: string;
   image: string;
@@ -80,7 +81,9 @@ export const restore = (dir: string): Run => {
     active: new Map(),
     usage,
     shell,
-    ...{ state: status.state, reason: status.reason, finishedAt: status.finishedAt },
+    state: status.state,
+    reason: status.reason,
+    finishedAt: status.finishedAt,
   };
 };
 
@@ -117,6 +120,9 @@ export const status = (run: Run) => ({
   wallMs:
     (run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(run.inputs.submittedAt),
   workers: run.active.size,
+  warnings: NodeFS.existsSync(NodePath.join(run.dir, "warnings.log"))
+    ? NodeFS.readFileSync(NodePath.join(run.dir, "warnings.log"), "utf8").trim().split("\n")
+    : [],
   capacity: run.inputs.capacity,
   jobs: run.jobs
     .map(({ settings, cells }) => ({

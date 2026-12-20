@@ -85,7 +85,7 @@ export const createScheduler = (
       };
     }
     run.active.delete(slot);
-    if (run.state === "cancelling") return;
+    if (run.closing) return;
     const before = firstPass(run.jobs);
     const { model, harness, catalog, effort, id, jobId, sample, attempt, kind } = task;
     const row = {

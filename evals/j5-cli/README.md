@@ -6,34 +6,82 @@ Each sample uses the case's fake world and upstream's grader. The difference fro
 
 ## Set up once
 
-1. Have Docker. `node evals/j5-cli/launch.ts build` builds the pinned image.
-2. Claude: run `claude setup-token` and save the token in a file outside the repo, readable only by you. Pass its path as `CLAUDE_TOKEN_FILE` on every run.
-3. Codex: `node evals/j5-cli/launch.ts login-codex`, then enter the code it prints. The login stays in the `j5-eval-codex-home` Docker volume. It is a separate login from your own. Never copy your `~/.codex/auth.json` into it: a copy can sign out the original when one of them refreshes.
-
-## Run
+Use a Linux or macOS checkout with the repository's Node and pnpm versions, dependencies installed, Git access and Docker. Add the launcher to your shell from the repository root.
 
 ```sh
-CLAUDE_TOKEN_FILE=<file> node evals/j5-cli/launch.ts run -- \
-  --case review-round-uses-thread-send --harness claude --out evals/runs/check
+export PATH="$PWD/evals/j5-cli:$PATH"
 ```
 
-- **Choosing what runs:**
-  - `--case <id>` (repeatable; default: every case for the harness), `--harness claude|codex`, `--model`, `--effort` (Codex's reasoning effort, or Claude's effort option; Claude's `ultrathink` prompt prefix is not added).
-  - **Models:** evals run on Sonnet-level models and above, the newest generation (N) and the one before it (N−1), read from the server's `model-manifest.json` (`modelTier.ts`). Without `--model` (or with `--tier floor`), a run uses the harness's floor: the N−1 Sonnet on Claude and Sol on Codex, or N where there is no N−1. `node evals/j5-cli/run.ts --list-tier floor|matrix` prints the floor, or every N and N−1 model, one `<harness> <model>` line each, for `--harness` or both. A run takes one model, so run the matrix once per line, each with its own `--out`.
-  - `--catalog j5|upstream`: the T3 tools listed. The default `j5` lists what J5's server lists, with J5's own tools. `upstream` lists upstream's set, for comparing with upstream's runner.
-  - `--suite all|j5|core`: which case files run. The default `all` runs every case for the catalog; `j5` runs only J5's `cases/`; `core` runs J5's plus upstream's `orchestration` and `threads-vs-tasks`, the suites J5's standing text touches.
-- **Samples:** `--samples <n>`. Without it, each case runs 2 samples, and a 3rd when the first 2 disagree, as upstream does.
-- **Comparing:** `--baseline <results.jsonl>` adds the earlier pass rates. With `--stop-on-regression`, cases that passed every baseline sample run first, and the run stops at the first one that fails.
-- **Parallel:** `--shards <n>` splits the cases across n containers that run at once. Each has its own checkout and Claude home. The Codex login is shared, as it would be on one machine. The results are merged into `<out>`. Every sample still uses your subscriptions, so n multiplies how fast the run uses up their limits.
-- **Limits:** `--max-turns` (default 8, or the case's `maxSteps`) and `--timeout-minutes` per sample (default 10).
-- **Checking a case:** `node evals/j5-cli/run.ts --dry-run --case <id>` prints the conversation the harness would get, on the host, without a container.
-- **Output:** `<out>/results.jsonl`, one row per sample, written as each sample finishes. `<out>/summary.md` has pass rates by case and by kind, and the tokens the agent and the shell simulator used. For Claude it adds the API-price figure Claude Code reports. That measures load, not spend: the run is billed to the subscription.
-- Every Codex run needs `CLAUDE_TOKEN_FILE` too, because the shell simulator runs on Claude Haiku.
-- `launch.ts logs` shows each host the egress proxy allowed or refused. `launch.ts down` removes the proxy and network.
+Run `claude setup-token`, save its output in a private file outside the repo and export `CLAUDE_TOKEN_FILE` with the absolute path. Both harnesses use Claude Haiku to simulate shell commands. For Codex, run `evals login-codex` and complete device login. The dedicated Docker volume `j5-eval-codex-home` keeps this login. Never copy a personal login into it. Simultaneous refreshes can invalidate a shared session.
+
+## Submit a run
+
+Push a trusted commit first. The runner fetches fresh branches and tags from `origin` (or the named remote in `EVAL_GIT_REMOTE`) and verifies that one contains the full SHA. Preserve that commit when landing the change. Squashing or deleting the last ref can make it unavailable. Both candidate and baseline commits need the v1 runner. Merge it into older revisions before submitting them.
+
+The following example checks the same case on both harnesses. Change `dry-run` to `run` to spend subscription capacity. Get approval before paid or large runs.
+
+```sh
+evals dry-run --manifest - <<JSON
+{
+  "commit": "$(git rev-parse HEAD)",
+  "jobs": [
+    {"harness": "codex", "cases": ["crew-member-stuck"]},
+    {"harness": "claude", "cases": ["crew-member-stuck"]}
+  ]
+}
+JSON
+```
+
+For a saved request use `evals dry-run --manifest request.json` and `evals run --manifest request.json`. Both validate the entire manifest and expand it from one isolated checkout with frozen dependencies. Local edits and the builder's Git index stay out of the run. Dry-run shows eligible cases, models and sample bounds without calling providers. Run builds the pinned image from that revision and returns a JSON receipt with the run ID and output directory once the scheduler persists the inputs. The two jobs are eligible to start together.
+
+Use `evals schema` for the JSON Schema. All run settings live in the manifest.
+
+- Choose a harness and either `cases` or a `suite` per job. On the default J5 catalog, `j5` runs J5 cases, `core` adds upstream orchestration and threads-vs-tasks, and `all` includes the remaining upstream cases. Harness eligibility and J5 replacements apply. For the original upstream tools and cases set `catalog` to `upstream`.
+- Omit `model` or set `tier` to `floor` for N−1 Sonnet or Sol (N when no earlier generation exists). Choose an explicit model ID to pin a comparison. Each job runs one model. Defaults are high effort, eight turns unless the case specifies its own limit, and ten minutes per sample.
+- The default is two samples per case plus a third on disagreement. Set `samples` to a positive integer for a fixed count. A case fails when half or more of its graded samples fail.
+- To compare, set the job's `baseline` to a results file path, or `{"path":"prior/results.jsonl","jobId":"job-1"}` for a multi-job file. Relative paths start at your current directory. Match harness, catalog, model and CLI version. Formerly perfect cases go first. The scheduler brings forward confirmation of a miss while covering new cases. A confirmed failure of a formerly perfect case is a regression. Set `"stopOnRegression":true` at the top level to stop scheduling across all jobs and drain in-flight samples.
+
+## Inspect and control
+
+```sh
+evals status "$run"
+evals failures "$run"
+evals case "$run" job-1 crew-member-stuck
+evals pause "$run"
+evals resume "$run"
+evals cancel "$run"
+```
+
+Use the receipt's run ID for `$run`. Commands return JSON. Pause lets current samples finish. Cancel stops workers and keeps completed results. Repeated infrastructure errors pause the run and count separately from grades. Fix the cause, then resume with the provider login available. After interruption, explicit resume rebuilds pending samples from the saved plan and results at the same SHA. Leave the active checkout and Docker image in place.
+
+Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved plan in `manifest.json`, streaming attempts in `results.jsonl`, status and a combined `summary.md`. The summary reports elapsed time, grades and usage. API prices measure load on a subscription. Treat traces as private. Results stay on disk until you remove them.
+
+## Local capacity and optional services
+
+The first submission starts a scheduler on a private local socket. Worktrees under one OS account share it. It continues after the client exits and shuts down after an idle grace period. All execution stays on that machine. The scheduler shares free slots between runs, then interleaves jobs. Each sample reserves Haiku capacity as well as its harness slot. The default limits are four host slots, two Claude, one Codex and four Haiku. Codex stays serialized on one login to avoid a refresh race.
+
+Neither ClickHouse nor J5 is required. The scheduler reads optional `~/.j5-evals/config.json` at startup. Omit unused entries. Use private credential files and HTTPS or loopback endpoints.
+
+```json
+{
+  "host": 4,
+  "claude": 2,
+  "haiku": 4,
+  "clickHouse": {
+    "url": "https://history.example.org",
+    "user": "evals",
+    "passwordFile": "/path/to/password"
+  },
+  "j5": { "origin": "https://agents.example.org", "tokenFile": "/path/to/send-token" }
+}
+```
+
+- ClickHouse receives batched records at pause and completion. Grant table creation and insert access for `j5_cli_evals`. Use `SELECT * FROM j5_cli_evals FINAL` to collapse duplicate exports by stable ID. Replay from disk with `evals export "$run"`. There is no automatic expiry. Historical queries require ClickHouse.
+- For notifications, [register a machine sender](../../docs/j5/runbooks/machine-senders.md) named `evals` with only `a2a:send`. Set `EVAL_NOTIFY_TO` to the submitting builder's participant ID. Related first-pass, regression, pause and final events can arrive together. Check status for warnings if delivery or export fails. CLI controls remain authoritative.
 
 ## How it works
 
-- **Container:** one per run, with an empty home folder and the checkout mounted read-only at its own path. Its network reaches only the model providers' hosts, through `egress-proxy.ts`.
+- **Containers** share the run's read-only checkout and an internal network with its own allowlisted proxy. Each worker executes one sample at a time with a fresh fake checkout, mock world and CLI session. Only the provider credentials needed by that harness enter the worker.
 - **T3 tools:** `mcp.ts` serves the real tool schemas from source and answers from the case's mocks. Each tool's own visibility rule decides whether it's listed for the case's thread. Device tools answer from upstream's fake device hosts. J5's own tools answer from `j5Results.ts` when the case doesn't mock them.
 - **J5's cases:** `cases/` holds J5's own cases. One whose `source.replaces` names an upstream case runs in its place on the J5 catalog, because the upstream case checks tools J5 replaced (`t3_thread_launch`, `create_threads`, `t3_thread_send`) or grades a call upstream's own instructions no longer ask for. The `upstream` catalog keeps upstream's case.
 - **Artifacts:** a case whose `world.artifacts` maps paths to content gets `j5_list_artifacts` and `j5_read_artifact` answered from it; a read of any other path fails as J5's does. `maxFailedCalls` (`{"j5_read_artifact": 2}`) bounds a tool's failed calls, after upstream's checks.

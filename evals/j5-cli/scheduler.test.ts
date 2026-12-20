@@ -1,0 +1,250 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import { assert, it } from "@effect/vitest";
+import { createScheduler, type Event, type Pool } from "./scheduler.ts";
+import { exportRun, integrations } from "./integrations.ts";
+import { readRows, restore, status, type Inputs, type Run } from "./records.ts";
+import { decodeManifest } from "./manifest.ts";
+
+const capacity = { host: 2, claude: 1, codex: 1, haiku: 2 };
+const fixture = () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eval-pool-"));
+  const runId = NodeCrypto.randomUUID();
+  const dir = NodePath.join(root, runId);
+  NodeFS.mkdirSync(dir);
+  const commit = "b".repeat(40);
+  const request = decodeManifest({
+    commit,
+    jobs: [
+      { harness: "codex", cases: ["check"] },
+      { harness: "claude", cases: ["check"] },
+    ],
+  });
+  const inputs: Inputs = {
+    request,
+    runId,
+    capacity,
+    submittedAt: "2026-01-01T00:00:00.000Z",
+    image: "fixture",
+    lock: "locked",
+    settings: "settings",
+    versions: { codex: "fixture", claude: "fixture" },
+    provenance: {
+      commit,
+      ref: "refs/heads/main",
+      tip: commit,
+      remote: "origin",
+      repository: "acme/app",
+    },
+    plan: {
+      protocol: 1,
+      modelManifest: { source: "bundled", sha256: "fixture" },
+      stopOnRegression: false,
+      jobs: request.jobs.map(({ harness }) => ({
+        harness,
+        jobId: harness,
+        model: "fixture",
+        effort: "high",
+        catalog: "j5",
+        timeoutMinutes: 1,
+        minSamples: 2,
+        maxSamples: 3,
+        samples: null,
+        baseline: null,
+        cases: [{ id: "check", kind: "guard", maxTurns: 2, baseline: 1 }],
+      })),
+    },
+  };
+  const harness = (execute: Pool["execute"], onEvent?: (run: Run, event: Event) => void) => {
+    const drained = Promise.withResolvers<Run>();
+    const scheduler = createScheduler(
+      root,
+      capacity,
+      () => ({ execute, close: async () => {} }),
+      (run, event) => {
+        onEvent?.(run, event);
+        if (event === "paused" || event === "final") drained.resolve(run);
+      },
+    );
+    return { ...scheduler, drained: drained.promise };
+  };
+  return {
+    inputs,
+    root,
+    dir,
+    runId,
+    harness,
+    [Symbol.dispose]: () => NodeFS.rmSync(root, { recursive: true, force: true }),
+  };
+};
+const pass = { pass: true, durationMs: 2 };
+it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {
+  using f = fixture();
+  const gate = Promise.withResolvers<typeof pass>();
+  const first = f.harness(async () => gate.promise);
+  assert.equal(first.submit(f.inputs).workers, 2);
+  first.handle("pause", f.runId);
+  gate.resolve(pass);
+  const paused = await first.drained;
+  assert.equal(paused.state, "paused");
+  assert.equal(readRows(f.dir).length, 2);
+  const next = Promise.withResolvers<typeof pass>();
+  const second = f.harness(async () => next.promise);
+  second.handle("resume", f.runId);
+  const recovered = f.harness(async () => next.promise);
+  assert.include(recovered.handle("status", f.runId), { state: "interrupted" });
+  assert.include(recovered.handle("resume", f.runId), { workers: 2 });
+  recovered.handle("cancel", f.runId);
+  const cancelled = await recovered.drained;
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(readRows(f.dir).length, 2);
+  assert.throws(() => recovered.handle("resume", f.runId), /cancelled/);
+});
+
+it("separates repeated outages from grades and stops all jobs on a confirmed regression", async () => {
+  using f = fixture();
+  f.inputs.plan.stopOnRegression = true;
+  const down = f.harness(async () => ({ ...pass, pass: false, error: "offline" }));
+  down.submit(f.inputs);
+  const paused = await down.drained;
+  assert.equal(paused.state, "paused");
+  assert.isTrue(status(paused).jobs.every((j) => !j.graded && !j.failed));
+  const resumed = f.harness(async (_, task) => ({ ...pass, pass: task.harness === "claude" }));
+  resumed.handle("resume", f.runId);
+  assert.equal((await resumed.drained).state, "stopped");
+  const samples = readRows(f.dir).filter((row) => !row.error);
+  assert.deepStrictEqual(
+    samples.filter((row) => row.jobId === "codex").map((row) => row.sample),
+    [1, 2],
+  );
+  assert.match(NodeFS.readFileSync(NodePath.join(f.dir, "summary.md"), "utf8"), /regression/);
+  assert.include(resumed.handle("status", f.runId), { state: "stopped" });
+});
+
+it("coalesces notifications and replays stable redacted records from disk to a local receiver", async () => {
+  using f = fixture();
+  const received = Promise.withResolvers<string>();
+  const batches: string[][] = [];
+  const server = NodeHttp.createServer((req, res) => {
+    let data = "";
+    req.setEncoding("utf8").on("data", (chunk) => {
+      data += chunk;
+    });
+    req.on("end", () => {
+      if (req.url === "/api/j5/a2a/send") received.resolve(data);
+      else if (data) batches.push(data.trim().split("\n"));
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await using _cleanup = server;
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing local receiver");
+  const url = "http://127.0.0.1:" + address.port;
+  const passwordFile = NodePath.join(f.root, "token");
+  NodeFS.writeFileSync(passwordFile, "fixture-password");
+  f.inputs.notifyTo = "agent:example";
+  const runner = f.harness(
+    async () => ({
+      ...pass,
+      pass: false,
+      run: { text: "Bearer invented-token", password: "hidden-value" },
+      shell: [{ output: "fixture-password" }],
+    }),
+    integrations({ j5: { origin: url, tokenFile: passwordFile } }),
+  );
+  runner.submit(f.inputs);
+  await runner.drained;
+  const run = restore(f.dir);
+  for (let i = 0; i < 2; i++) await exportRun(run, { url, user: "test", passwordFile });
+  assert.lengthOf(batches, 2);
+  const ids = batches.map((batch) => batch.map((row) => JSON.parse(row).id));
+  assert.equal(new Set(ids[0]).size, 5);
+  assert.deepStrictEqual(ids[0], ids[1]);
+  assert.notMatch(JSON.stringify(batches), /fixture-password|hidden-value|invented-token/);
+  const message = JSON.parse(await received.promise).message;
+  assert.include(message, "first pass");
+  assert.include(message, "regression");
+  assert.include(message, "final");
+  assert.include(message, "claude/check");
+  assert.include(message, "codex/check");
+});
+
+it("serializes simultaneous first submissions and finishes both after clients disconnect", async () => {
+  using f = fixture();
+  const root = NodePath.join(f.root, ".j5-evals");
+  NodeFS.mkdirSync(root, { mode: 0o700 });
+  const tokenFile = NodePath.join(f.root, "fixture");
+  NodeFS.writeFileSync(tokenFile, "fake-login");
+  NodeFS.writeFileSync(
+    NodePath.join(f.root, "docker"),
+    `#!/bin/sh
+case "$1" in
+  network) if [ "$2" = create ]; then echo "$PPID" >> "$HOME/owners"; fi ;;
+  exec) cat >/dev/null; echo '{"pass":true,"durationMs":1}' ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const start = () =>
+    NodeChildProcess.fork(NodePath.join(import.meta.dirname, "launch.ts"), ["daemon"], {
+      env: { HOME: f.root, PATH: f.root + NodePath.delimiter + process.env.PATH },
+      cwd: f.root,
+      execArgv: [],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+  const children = [start(), start()];
+  const submit = async (child: NodeChildProcess.ChildProcess) => {
+    const [reply] = await NodeEvents.once(child, "message");
+    assert.deepStrictEqual(reply, { ready: true });
+    child.disconnect();
+    const runId = NodeCrypto.randomUUID();
+    const dir = NodePath.join(root, runId);
+    NodeFS.mkdirSync(dir);
+    const finished = Promise.withResolvers<void>();
+    const watcher = NodeFS.watch(dir, (_, name) => {
+      if (
+        name === "status.json" &&
+        JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8")).state === "completed"
+      )
+        finished.resolve();
+    });
+    try {
+      const client = NodeNet.connect(NodePath.join(root, "scheduler.sock"));
+      await NodeEvents.once(client, "connect");
+      client.end(
+        JSON.stringify({
+          protocol: 1,
+          message: { command: "submit", inputs: { ...f.inputs, runId }, tokenFile },
+        }) + "\n",
+      );
+      client.resume();
+      await finished.promise;
+      assert.lengthOf(readRows(dir), 4);
+    } finally {
+      watcher.close();
+    }
+  };
+  try {
+    await Promise.all(children.map(submit));
+    const owners = NodeFS.readFileSync(NodePath.join(f.root, "owners"), "utf8").trim().split("\n");
+    assert.lengthOf(owners, 2);
+    assert.equal(new Set(owners).size, 1);
+  } finally {
+    await Promise.all(
+      children.map(async (child) => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exit = NodeEvents.once(child, "exit");
+        child.kill();
+        await exit;
+      }),
+    );
+  }
+});

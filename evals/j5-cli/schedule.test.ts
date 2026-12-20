@@ -21,7 +21,7 @@ const job = (jobId: string, harness: "codex" | "claude", size: number): Resolved
   })),
 });
 const run = (...jobs: ResolvedJob[]) => ({
-  jobs: queue({ jobs, protocol: 1, stopOnRegression: false }),
+  jobs: queue({ jobs }),
   active: new Map<number, Task>(),
   state: "running",
 });
