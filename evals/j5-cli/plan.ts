@@ -1,0 +1,108 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import models from "../../apps/server/src/provider/model-manifest.json" with { type: "json" };
+import type { Manifest } from "./manifest.ts";
+import { resolveTier } from "./modelTier.ts";
+import { loadCases } from "./upstream.ts";
+
+type Job = Manifest["jobs"][number];
+type Prior = {
+  jobId?: string;
+  id: string;
+  model: string;
+  harness: string;
+  catalog?: string;
+  pass: boolean;
+  error?: string;
+};
+const comparison = (job: Job, model: string) => {
+  if (!job.baseline) return;
+  const { path, jobId } =
+    typeof job.baseline === "string" ? { path: job.baseline, jobId: undefined } : job.baseline;
+  const data = NodeFS.readFileSync(path, "utf8");
+  const rows = data
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as Prior)
+    .filter((row) => jobId === undefined || row.jobId === jobId);
+  if (new Set(rows.map((row) => row.jobId)).size > 1) throw new Error("Choose one baseline jobId.");
+  if (
+    rows.length === 0 ||
+    rows.some(
+      (row) =>
+        row.model !== model ||
+        row.harness !== job.harness ||
+        (row.catalog ?? "j5") !== (job.catalog ?? "j5") ||
+        typeof row.id !== "string" ||
+        typeof row.pass !== "boolean",
+    )
+  ) {
+    throw new Error("Baseline must contain results for the same harness, catalog and model.");
+  }
+  const rates = new Map<string, number>();
+  for (const [id, members] of Map.groupBy(
+    rows.filter((row) => row.error === undefined),
+    (row) => row.id,
+  )) {
+    rates.set(id, members.filter((row) => row.pass).length / members.length);
+  }
+  return {
+    rates,
+    sha256: NodeCrypto.createHash("sha256").update(data).digest("hex"),
+    jobId: rows[0]?.jobId,
+  };
+};
+
+export const expand = (request: Manifest) => {
+  const jobs = request.jobs.map((job, index) => {
+    const jobId = "job-" + (index + 1);
+    const {
+      harness,
+      catalog = "j5",
+      effort = "high",
+      samples,
+      maxTurns = 8,
+      timeoutMinutes = 10,
+    } = job;
+    const model = "model" in job ? job.model : resolveTier("floor", harness)[0]!;
+    const provider = harness === "claude" ? "claudeAgent" : "codex";
+    if (!models.providers[provider].models.some((item) => item.slug === model))
+      throw new Error(jobId + ": unknown " + harness + " model " + model);
+    if (harness === "codex" && effort === "max") throw new Error(jobId + ": invalid Codex effort");
+    const ids = "cases" in job ? job.cases : [];
+    const baseline = comparison(job, model);
+    const cases = loadCases(ids, catalog, "suite" in job ? job.suite : "all")
+      .filter((item) => (item.setup.harness ?? harness) === harness)
+      .map(({ id, kind, maxSteps }) => ({
+        id,
+        kind,
+        maxTurns: maxSteps ?? maxTurns,
+        baseline: baseline?.rates.get(id) ?? null,
+      }));
+    const eligible = new Set(cases.map((item) => item.id));
+    const missing = ids.filter((id) => !eligible.has(id));
+    if (!cases.length || missing.length || eligible.size !== cases.length)
+      throw new Error(jobId + ": empty, duplicate or ineligible cases " + missing.join(", "));
+    if (baseline && !cases.some((item) => item.baseline !== null))
+      throw new Error(jobId + ": no matching graded baseline cases");
+    return {
+      jobId,
+      harness,
+      catalog,
+      model,
+      effort,
+      timeoutMinutes,
+      samples: samples ?? null,
+      minSamples: cases.length * (samples ?? 2),
+      maxSamples: cases.length * (samples ?? 3),
+      baseline: baseline ? { sha256: baseline.sha256, jobId: baseline.jobId } : null,
+      cases,
+    };
+  });
+  if (request.stopOnRegression && !jobs.some((job) => job.baseline))
+    throw new Error("stopOnRegression requires a baseline.");
+  return { protocol: 1, jobs, stopOnRegression: request.stopOnRegression ?? false };
+};
+export type Plan = ReturnType<typeof expand>;
+export type ResolvedJob = Plan["jobs"][number];
