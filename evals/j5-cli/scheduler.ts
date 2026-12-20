@@ -54,7 +54,7 @@ export const createScheduler = (
   };
   const release = (run: Run) => {
     if (!run.codexHold) return;
-    NodeFS.rmSync(holdFile, { force: true });
+    if (held) NodeFS.rmSync(holdFile, { force: true });
     held = null;
     run.codexHold = null;
   };
@@ -141,6 +141,11 @@ export const createScheduler = (
       cliVersion: run.inputs.versions[harness],
       runId: run.inputs.runId,
     };
+    if (!probe && harness === "codex" && result.codexAuth && !recovering) {
+      // A crash before a graded probe must leave the next scheduler on hold.
+      atomic(holdFile, "inconclusive");
+      recovering = true;
+    }
     append(run, row);
     record(cell, row);
     if (probe) {
@@ -148,7 +153,8 @@ export const createScheduler = (
       recovering = false;
       if (result.codexAuth) hold("authentication");
       else if (result.error !== undefined) hold("inconclusive");
-    } else if (harness === "codex" && result.codexAuth) recovering = true;
+      else NodeFS.rmSync(holdFile, { force: true });
+    }
     run.recent.push(
       result.unsupported || result.codexAuth
         ? ""

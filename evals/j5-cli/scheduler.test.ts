@@ -134,7 +134,10 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
       gate: ReturnType<typeof Promise.withResolvers<Result>>;
     }[] = [];
     const notices: string[] = [];
-    const terminal = new Map([f.runId, other].map((id) => [id, Promise.withResolvers<Run>()]));
+    const terminal = new Map<string, PromiseWithResolvers<Run>>([
+      [f.runId, Promise.withResolvers<Run>()],
+      [other, Promise.withResolvers<Run>()],
+    ]);
     const probe = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
     const parallel = Promise.withResolvers<void>();
@@ -251,6 +254,35 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
     }
   },
 );
+it("holds Codex across a scheduler restart during the recovery attempt", async () => {
+  using f = fixture();
+  const probing = Promise.withResolvers<void>();
+  const interrupted = f.harness(async (_, task) => {
+    if (task.attempt === 1)
+      return { pass: false, error: "Login failed", codexAuth: "unauthorized", durationMs: 1 };
+    probing.resolve();
+    return Promise.withResolvers<Result>().promise;
+  });
+  interrupted.submit({
+    ...f.inputs,
+    plan: { ...f.inputs.plan, jobs: f.inputs.plan.jobs.slice(0, 1) },
+  });
+  await probing.promise;
+  const id = NodeCrypto.randomUUID();
+  NodeFS.mkdirSync(NodePath.join(f.root, id));
+  const dispatched: string[] = [];
+  const next = f.harness(async (_, task) => {
+    dispatched.push(task.harness);
+    return pass;
+  });
+  assert.equal(next.submit({ ...f.inputs, runId: id }).codexHold, "inconclusive");
+  assert.equal((await next.drained).state, "paused");
+  assert.deepStrictEqual(dispatched, ["claude", "claude"]);
+  const resumed = f.harness(async () => pass);
+  resumed.handle("resume", id);
+  assert.equal((await resumed.drained).state, "completed");
+});
+
 it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {
   using f = fixture();
   const gate = Promise.withResolvers<typeof pass>();

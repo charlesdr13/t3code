@@ -152,7 +152,7 @@ const warnings = ({ dir, inputs, codexHold }: Run) => {
     );
   if (codexHold === "authentication")
     versions.unshift(
-      "Codex authentication failed. Sign in again with evals login-codex, then run evals resume " +
+      "Codex authentication failed. If nobody has renewed the shared login yet, run evals login-codex once. Then run evals resume " +
         inputs.runId,
     );
   return NodeFS.existsSync(file)

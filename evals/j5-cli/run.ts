@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import type { McpToolUseCase } from "../mcp-tool-use/run.ts";
@@ -102,7 +103,7 @@ const runOne = async (task: Task) => {
         harness === "codex" ? await runCodex(sample, options) : await runClaude(sample, options);
       codexAuth = run.codexAuth;
     } catch (cause) {
-      if (cause instanceof CodexAuthError) codexAuth = cause.classification;
+      if (Schema.is(CodexAuthError)(cause)) codexAuth = cause.classification;
       error = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
     } finally {
       await Effect.runPromise(Scope.close(deviceScope, Exit.void));
