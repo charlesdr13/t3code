@@ -30,7 +30,7 @@ export type Cell = {
   graded: number;
   passed: number;
   errors: number;
-  authErrors: number;
+  outages: number;
   needsAuthRetry: boolean;
   attempts: number;
   unsupported: boolean;
@@ -45,14 +45,18 @@ const perfect = ({ item: { baseline } }: Cell) =>
   baseline !== null && baseline.passed === baseline.graded;
 export const regression = (c: Cell) => perfect(c) && failed(c);
 
-export const record = (c: Cell, row: Result) => {
+export const record = (c: Cell, row: Result & Pick<Row, "codexAuthProbe">) => {
   c.busy = false;
   c.attempts++;
   c.needsAuthRetry = !!row.codexAuth;
-  if (row.codexAuth) c.authErrors++;
   if (row.unsupported) c.unsupported = true;
-  else if (row.error !== undefined) c.errors++;
-  else {
+  else if (row.error !== undefined) {
+    c.errors++;
+    if (!row.codexAuth && !row.codexAuthProbe) {
+      c.outages++;
+      return row.error;
+    }
+  } else {
     if (!c.graded) c.firstMiss = !row.pass;
     c.graded++;
     if (row.pass) c.passed++;
@@ -70,7 +74,7 @@ export const queue = (plan: Pick<Plan, "jobs">, rows: readonly Row[] = []) => {
       graded: 0,
       passed: 0,
       errors: 0,
-      authErrors: 0,
+      outages: 0,
       needsAuthRetry: false,
       attempts: 0,
       unsupported: false,

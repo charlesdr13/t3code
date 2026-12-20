@@ -157,7 +157,7 @@ export const createScheduler = (
       recovering = true;
     }
     append(run, row);
-    record(cell, row);
+    const outage = record(cell, row);
     if (probe) {
       probing = undefined;
       recovering = false;
@@ -165,11 +165,7 @@ export const createScheduler = (
       else if (result.error !== undefined) hold("inconclusive");
       else NodeFS.rmSync(holdFile, { force: true });
     }
-    run.recent.push(
-      result.unsupported || result.codexAuth
-        ? ""
-        : (result.error?.split("\n")[0]?.replace(/\d+/g, "#") ?? ""),
-    );
+    run.recent.push(outage?.split("\n")[0]?.replace(/\d+/g, "#") ?? "");
     if (run.recent.length > 5) run.recent.shift();
     if (regression(cell)) {
       if (run.inputs.plan.stopOnRegression) {
@@ -184,12 +180,8 @@ export const createScheduler = (
       );
     } else if (
       run.state === "running" &&
-      result.error &&
-      !probe &&
-      !result.codexAuth &&
-      !result.unsupported &&
-      (cell.errors - cell.authErrors >= 2 ||
-        run.recent.filter((e) => e === run.recent.at(-1)).length >= 2)
+      outage &&
+      (cell.outages >= 2 || run.recent.filter((e) => e === run.recent.at(-1)).length >= 2)
     ) {
       run.state = "pausing";
       run.reason = "Repeated infrastructure errors in " + jobId + " / " + id;
@@ -320,6 +312,7 @@ export const createScheduler = (
         settle(active);
       } else if (command === "resume" && active?.state === "running" && active.codexHold) {
         release(active);
+        active.recent = [];
         save(active);
         pump();
       } else if (command === "resume" && !active && ["paused", "interrupted"].includes(run.state)) {

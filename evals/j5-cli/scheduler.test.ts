@@ -186,6 +186,8 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
     claude()[0]!.gate.resolve(pass);
     await claudeNext.promise;
     assert.lengthOf(codex(), 3);
+    const marker = NodePath.join(f.root, "codex-held");
+    assert.equal(NodeFS.readFileSync(marker, "utf8"), "inconclusive");
     codex()[1]!.gate.resolve(pass);
     await probe.promise;
     assert.lengthOf(codex(), 4);
@@ -225,6 +227,7 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
     } else {
       codex()[3]!.gate.resolve({ ...pass, pass: outcome === "pass" });
       await parallel.promise;
+      assert.isFalse(NodeFS.existsSync(marker));
       assert.isEmpty(notices);
       for (const a of codex().slice(4)) a.gate.resolve(pass);
       claude()[1]!.gate.resolve(pass);
@@ -254,6 +257,47 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
     }
   },
 );
+
+it("lets Claude retry its first outage even when it matches an inconclusive Codex probe", async () => {
+  using f = fixture();
+  const held = Promise.withResolvers<void>();
+  const outage = { pass: false, durationMs: 1, error: "Worker startup failed" };
+  const scheduler = f.harness(
+    async (_, task) => {
+      if (task.harness === "codex")
+        return task.attempt === 1
+          ? { ...outage, error: "Login failed", codexAuth: "unauthorized" }
+          : outage;
+      await held.promise;
+      return task.attempt === 1 ? outage : pass;
+    },
+    (_, event) => {
+      if (event === "Codex held") held.resolve();
+    },
+  );
+  scheduler.submit(f.inputs);
+  const run = await scheduler.drained;
+  assert.equal(run.codexHold, "inconclusive");
+  assert.include(
+    status(run).jobs.find((job) => job.harness === "claude")!,
+    {
+      graded: 2,
+      infrastructureErrors: 1,
+    },
+  );
+  const resumed = f.harness(async (_, task) => (task.attempt === 3 ? outage : pass));
+  resumed.handle("resume", f.runId);
+  const completed = await resumed.drained;
+  assert.equal(completed.state, "completed");
+  assert.include(
+    status(completed).jobs.find((job) => job.harness === "codex")!,
+    {
+      graded: 2,
+      infrastructureErrors: 3,
+    },
+  );
+});
+
 it("a renewed shared login releases new submissions while held runs await resume", async () => {
   using f = fixture();
   const marker = NodePath.join(f.root, "codex-held");
