@@ -25,6 +25,7 @@ import {
 } from "./upstream.ts";
 
 import { decodeManifest } from "./manifest.ts";
+import { loadModelManifest } from "./modelTier.ts";
 import { expand } from "./plan.ts";
 import type { Task } from "./schedule.ts";
 
@@ -145,7 +146,8 @@ const runOne = async (task: Task) => {
 const input = JSON.parse(NodeFS.readFileSync(0, "utf8"));
 if (process.argv[2] === "plan") {
   try {
-    console.log(JSON.stringify(expand(decodeManifest(input))));
+    const request = decodeManifest(input);
+    console.log(JSON.stringify(expand(request, await loadModelManifest())));
   } catch (cause) {
     console.log(JSON.stringify({ error: cause instanceof Error ? cause.message : String(cause) }));
   }

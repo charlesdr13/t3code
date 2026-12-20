@@ -36,6 +36,10 @@ For a saved request use `evals dry-run --manifest request.json` and `evals run -
 
 Use `evals schema` for the JSON Schema. All run settings live in the manifest.
 
+The submitting client resolves one model manifest for all jobs. It uses an hour-long cache of upstream's live manifest and falls back to the bundled copy offline. Dry-run and run are separate submissions. Check the source, SHA-256 digest and resolved models in each plan. A run records both CLI versions and keeps its resolved model IDs through retries and resume.
+
+The old flag-based runner warned about unlisted models. Now an explicit ID missing from its harness's snapshot rejects the entire submission before any samples start, even for a single job. For an intentionally unlisted model, set `EVAL_MODEL_MANIFEST` to a local model manifest that includes it and every other model you need. Listing a model does not grant provider access or freeze an alias. Use concrete IDs for comparisons.
+
 - Choose a harness and either `cases` or a `suite` per job. On the default J5 catalog, `j5` runs J5 cases, `core` adds upstream orchestration and threads-vs-tasks, and `all` includes the remaining upstream cases. Harness eligibility and J5 replacements apply. For the original upstream tools and cases set `catalog` to `upstream`.
 - Omit `model` or set `tier` to `floor` for N−1 Sonnet or Sol (N when no earlier generation exists). Choose an explicit model ID to pin a comparison. Each job runs one model. Defaults are high effort, eight turns unless the case specifies its own limit, and ten minutes per sample.
 - The default is two samples per case plus a third on disagreement. Set `samples` to a positive integer for a fixed count. A case fails when half or more of its graded samples fail.

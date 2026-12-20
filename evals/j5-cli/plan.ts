@@ -1,9 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import models from "../../apps/server/src/provider/model-manifest.json" with { type: "json" };
 import type { Manifest } from "./manifest.ts";
-import { resolveTier } from "./modelTier.ts";
+import { type loadModelManifest, manifestModelsForHarness, resolveTier } from "./modelTier.ts";
 import { loadCases } from "./upstream.ts";
 
 type Job = Manifest["jobs"][number];
@@ -75,7 +74,10 @@ const comparison = (job: Job, model: string) => {
   };
 };
 
-export const expand = (request: Manifest) => {
+export const expand = (
+  request: Manifest,
+  { manifest, source }: Awaited<ReturnType<typeof loadModelManifest>>,
+) => {
   const jobs = request.jobs.map((job, index) => {
     const jobId = "job-" + (index + 1);
     const {
@@ -86,10 +88,12 @@ export const expand = (request: Manifest) => {
       maxTurns = 8,
       timeoutMinutes = 10,
     } = job;
-    const model = "model" in job ? job.model : resolveTier("floor", harness)[0]!;
-    const provider = harness === "claude" ? "claudeAgent" : "codex";
-    if (!models.providers[provider].models.some((item) => item.slug === model))
-      throw new Error(jobId + ": unknown " + harness + " model " + model);
+    const model = "model" in job ? job.model : resolveTier("floor", harness, manifest)[0]!;
+    if (!manifestModelsForHarness(harness, manifest).includes(model))
+      throw new Error(
+        `${jobId}: ${harness} model ${model} is absent from the ${source} manifest. ` +
+          "For an intentionally unlisted model, set EVAL_MODEL_MANIFEST to a snapshot that includes it.",
+      );
     if (harness === "codex" && effort === "max") throw new Error(jobId + ": invalid Codex effort");
     const ids = "cases" in job ? job.cases : [];
     const baseline = comparison(job, model);
@@ -126,8 +130,8 @@ export const expand = (request: Manifest) => {
   return {
     protocol: 1,
     modelManifest: {
-      source: "bundled",
-      sha256: NodeCrypto.createHash("sha256").update(JSON.stringify(models)).digest("hex"),
+      source,
+      sha256: NodeCrypto.createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
     },
     jobs,
     stopOnRegression: request.stopOnRegression ?? false,

@@ -6,10 +6,19 @@ import * as NodeChildProcess from "node:child_process";
 import { assert, it } from "@effect/vitest";
 import { decodeManifest } from "./manifest.ts";
 import { expand } from "./plan.ts";
-import { checkout } from "./source.ts";
+import { checkout, digest } from "./source.ts";
 
 const commit = "a".repeat(40);
 const single = { harness: "codex", suite: "j5" };
+const snapshot = {
+  source: "cache",
+  manifest: {
+    providers: {
+      codex: { models: [{ slug: "gpt-88-sol" }, { slug: "gpt-89-sol" }] },
+      claudeAgent: { models: [{ slug: "claude-sonnet-77" }, { slug: "claude-sonnet-78" }] },
+    },
+  },
+} as const;
 it("validates every job and expands only the requested combinations", () => {
   for (const invalid of [
     { ...single, workers: 2 },
@@ -20,9 +29,9 @@ it("validates every job and expands only the requested combinations", () => {
   ]) {
     assert.throws(() => decodeManifest({ commit, jobs: [single, invalid] }));
   }
-  const [first] = expand(decodeManifest({ commit, jobs: [single] })).jobs;
+  const [first] = expand(decodeManifest({ commit, jobs: [single] }), snapshot).jobs;
   const id = first!.cases[0]!.id;
-  const jobs = expand(
+  const { jobs, modelManifest } = expand(
     decodeManifest({
       commit,
       jobs: [
@@ -30,7 +39,16 @@ it("validates every job and expands only the requested combinations", () => {
         { harness: "claude", suite: "core" },
       ],
     }),
-  ).jobs;
+    snapshot,
+  );
+  assert.deepStrictEqual(modelManifest, {
+    source: "cache",
+    sha256: digest(JSON.stringify(snapshot.manifest)),
+  });
+  assert.deepStrictEqual(
+    jobs.map((job) => job.model),
+    ["gpt-88-sol", "claude-sonnet-77"],
+  );
   assert.deepStrictEqual(
     jobs.map((job) => job.harness),
     ["codex", "claude"],
@@ -44,20 +62,36 @@ it("validates every job and expands only the requested combinations", () => {
           commit,
           jobs: [single, { harness: "codex", cases: [id, "absent-case"] }],
         }),
+        snapshot,
       ),
     /absent-case/,
   );
-  assert.throws(
-    () => expand(decodeManifest({ commit, jobs: [single, { ...single, model: "absent-model" }] })),
-    /unknown/,
-  );
+  const explicit = { ...single, model: "custom-sol" };
+  for (const requests of [[explicit], [single, explicit]]) {
+    const request = decodeManifest({ commit, jobs: requests });
+    assert.throws(
+      () => expand(request, snapshot),
+      new RegExp("job-" + requests.length + ".*codex.*custom-sol.*cache.*EVAL_MODEL_MANIFEST"),
+    );
+    const plan = expand(request, {
+      source: "file",
+      manifest: {
+        providers: {
+          codex: { models: [...snapshot.manifest.providers.codex.models, { slug: "custom-sol" }] },
+        },
+      },
+    });
+    assert.equal(plan.jobs.at(-1)!.model, "custom-sol");
+    assert.equal(plan.modelManifest.source, "file");
+    assert.notEqual(plan.modelManifest.sha256, modelManifest.sha256);
+  }
 });
 
 it("keeps one selected baseline run and revision per job", () => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eval-baseline-"));
   const path = NodePath.join(dir, "prior.jsonl");
   try {
-    const [job] = expand(decodeManifest({ commit, jobs: [single] })).jobs;
+    const [job] = expand(decodeManifest({ commit, jobs: [single] }), snapshot).jobs;
     const prior = {
       runId: "prior",
       commit: "b".repeat(40),
@@ -73,7 +107,7 @@ it("keeps one selected baseline run and revision per job", () => {
         commit,
         jobs: [{ ...single, baseline: { path, jobId: prior.jobId } }],
       });
-      return expand(request).jobs[0]!.baseline;
+      return expand(request, snapshot).jobs[0]!.baseline;
     };
     assert.throws(() => compare({ ...prior, model: "other-model" }), /Pin a matching model/);
     assert.throws(() => compare({ ...prior, runId: "different" }), /multiple runs/);

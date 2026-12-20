@@ -108,7 +108,11 @@ export const prepare = (repo: string, dir: string, request: Manifest, remote: st
     stdio: ["ignore", "ignore", "inherit"],
   });
   const output = NodeChildProcess.execFileSync(process.execPath, [runner, "plan"], {
-    env,
+    env: {
+      ...env,
+      XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+      EVAL_MODEL_MANIFEST: process.env.EVAL_MODEL_MANIFEST,
+    },
     encoding: "utf8",
     input: JSON.stringify(request),
     maxBuffer: 16 * 1024 * 1024,
