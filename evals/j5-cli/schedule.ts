@@ -4,6 +4,7 @@ import type { Usage } from "./usage.ts";
 export type Capacity = { host: number; claude: number; codex: number; haiku: number };
 export type Result = {
   pass: boolean;
+  codexAuth?: "unauthorized" | "refresh_failed" | undefined;
   error?: string | undefined;
   unsupported?: boolean;
   durationMs: number;
@@ -11,6 +12,7 @@ export type Result = {
   shellUsage?: Usage | undefined;
 };
 export type Row = Result & {
+  codexAuthProbe?: boolean;
   jobId: string;
   id: string;
   sample: number;
@@ -28,6 +30,8 @@ export type Cell = {
   graded: number;
   passed: number;
   errors: number;
+  authErrors: number;
+  needsAuthRetry: boolean;
   attempts: number;
   unsupported: boolean;
   target: number;
@@ -44,6 +48,8 @@ export const regression = (c: Cell) => perfect(c) && failed(c);
 export const record = (c: Cell, row: Result) => {
   c.busy = false;
   c.attempts++;
+  c.needsAuthRetry = !!row.codexAuth;
+  if (row.codexAuth) c.authErrors++;
   if (row.unsupported) c.unsupported = true;
   else if (row.error !== undefined) c.errors++;
   else {
@@ -64,6 +70,8 @@ export const queue = (plan: Pick<Plan, "jobs">, rows: readonly Row[] = []) => {
       graded: 0,
       passed: 0,
       errors: 0,
+      authErrors: 0,
+      needsAuthRetry: false,
       attempts: 0,
       unsupported: false,
       target: settings.samples ?? 2,
@@ -91,19 +99,34 @@ const priority = (c: Cell) => {
   return 3 + c.graded;
 };
 
-export type Runnable = { jobs: Jobs; active: Map<number, Task>; state: string };
+export type Runnable = {
+  jobs: Jobs;
+  active: Map<number, Task>;
+  state: string;
+  codexHeld?: boolean;
+};
 // Rotate equal allocations, giving a new run first claim on the next released slot.
-export const allocate = <R extends Runnable>(runs: R[], budget: Capacity) => {
+export const allocate = <R extends Runnable>(runs: R[], budget: Capacity, recovering = false) => {
   const active = runs.flatMap((r) => [...r.active.values()]);
   if (active.length >= budget.host || active.length >= budget.haiku) return;
   const available = (h: ResolvedJob["harness"]) =>
-    active.filter((t) => t.harness === h).length < budget[h];
+    active.filter((t) => t.harness === h).length < (recovering && h === "codex" ? 1 : budget[h]);
+  const retryOnly =
+    recovering &&
+    runs.some(
+      (r) =>
+        r.state === "running" &&
+        !r.codexHeld &&
+        r.jobs.some((j) => j.settings.harness === "codex" && j.cells.some((c) => c.needsAuthRetry)),
+    );
   for (const run of runs.toSorted((a, b) => a.active.size - b.active.size)) {
     if (run.state !== "running") continue;
     for (const job of run.jobs) {
       if (!available(job.settings.harness)) continue;
+      if (job.settings.harness === "codex" && run.codexHeld) continue;
       let cell: Cell | undefined;
       for (const c of job.cells) {
+        if (job.settings.harness === "codex" && retryOnly && !c.needsAuthRetry) continue;
         if (!c.busy && !done(c) && (!cell || priority(c) < priority(cell))) cell = c;
       }
       if (!cell) continue;

@@ -34,7 +34,7 @@ const daemon = async () => {
     host: config.host ?? 4,
     claude: config.claude ?? 2,
     haiku: config.haiku ?? 4,
-    codex: 1,
+    codex: config.codex ?? 4,
   };
   if (Object.values(budget).some((n) => !Number.isSafeInteger(n) || n < 1))
     throw new Error("Capacity limits must be positive integers.");

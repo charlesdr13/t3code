@@ -10,6 +10,8 @@ import * as NodeEvents from "node:events";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import { dockerPool } from "./docker.ts";
+import { codexAuthFailure } from "./codex.ts";
+import type { Result, Task } from "./schedule.ts";
 import { createScheduler, type Event, type Pool } from "./scheduler.ts";
 import { exportRun, integrations } from "./integrations.ts";
 import { readRows, restore, status, type Inputs, type Run } from "./records.ts";
@@ -91,6 +93,151 @@ const fixture = () => {
   };
 };
 const pass = { pass: true, durationMs: 2 };
+it("recognizes terminal Codex login errors without classifying tool results or usage limits", () => {
+  assert.equal(codexAuthFailure({ codexErrorInfo: "unauthorized" }), "unauthorized");
+  assert.equal(
+    codexAuthFailure({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } }),
+    "unauthorized",
+  );
+  assert.equal(
+    codexAuthFailure({
+      message:
+        "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+    }),
+    "refresh_failed",
+  );
+  for (const error of [
+    { message: "The turn ended failed after 0 tokens." },
+    { codexErrorInfo: "rateLimitExceeded" },
+    { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+    { type: "mcpToolCall", error: { message: "refresh_token_reused" } },
+    { message: "Simulated tool received 401 Unauthorized" },
+  ])
+    assert.isUndefined(codexAuthFailure(error));
+});
+
+for (const persistent of [false, true]) {
+  it(`drains shared Codex work and probes once across builders before ${persistent ? "holding Codex only" : "restoring parallel dispatch"}`, async () => {
+    using f = fixture();
+    const other = NodeCrypto.randomUUID();
+    const otherDir = NodePath.join(f.root, other);
+    NodeFS.mkdirSync(otherDir);
+    const budget = { host: 4, haiku: 4, claude: 1, codex: 4 };
+    const first = f.inputs.plan.jobs[0]!;
+    first.samples = 1;
+    f.inputs.plan.jobs[1]!.samples = 3;
+    first.cases.push({ ...first.cases[0]!, id: "two" });
+    const attempts: {
+      id: string;
+      task: Task;
+      gate: ReturnType<typeof Promise.withResolvers<Result>>;
+    }[] = [];
+    const notices: string[] = [];
+    const terminal = new Map([f.runId, other].map((id) => [id, Promise.withResolvers<Run>()]));
+    const probe = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const parallel = Promise.withResolvers<void>();
+    const claudeNext = Promise.withResolvers<void>();
+    let automatic = false;
+    const make = () =>
+      createScheduler(
+        f.root,
+        budget,
+        (run) => ({
+          async execute(_, task) {
+            const gate = Promise.withResolvers<Result>();
+            attempts.push({ id: run.inputs.runId, task, gate });
+            if (task.harness === "codex" && task.attempt === 2) probe.resolve();
+            if (task.harness === "claude" && task.sample === 2) claudeNext.resolve();
+            if (attempts.filter((a) => a.task.harness === "codex").length === 6) parallel.resolve();
+            return automatic || (task.harness === "claude" && task.sample === 3)
+              ? pass
+              : gate.promise;
+          },
+          close: async () => {},
+        }),
+        (run, event) => {
+          if (event === "Codex held") {
+            notices.push(run.inputs.runId);
+            if (notices.length === 2) held.resolve();
+          }
+          if (event === "paused" || event === "final") terminal.get(run.inputs.runId)!.resolve(run);
+        },
+      );
+    const scheduler = make();
+    scheduler.submit(f.inputs);
+    scheduler.submit({ ...f.inputs, runId: other, plan: { ...f.inputs.plan, jobs: [first] } });
+    const codex = () => attempts.filter((a) => a.task.harness === "codex");
+    const claude = () => attempts.filter((a) => a.task.harness === "claude");
+    assert.lengthOf(codex(), 3);
+    assert.lengthOf(claude(), 1);
+    const failure: Result = {
+      pass: false,
+      error: "Codex login failed",
+      codexAuth: "unauthorized",
+      durationMs: 1,
+    };
+    codex()[0]!.gate.resolve(failure);
+    codex()[2]!.gate.resolve(failure);
+    claude()[0]!.gate.resolve(pass);
+    await claudeNext.promise;
+    assert.lengthOf(codex(), 3);
+    codex()[1]!.gate.resolve(pass);
+    await probe.promise;
+    assert.lengthOf(codex(), 4);
+    assert.equal(codex()[3]!.task.id, "check");
+    assert.equal(codex()[3]!.task.sample, 1);
+    assert.equal(codex()[3]!.task.attempt, 2);
+    if (persistent) {
+      codex()[3]!.gate.resolve(failure);
+      await held.promise;
+      assert.sameMembers(notices, [f.runId, other]);
+      assert.include(scheduler.handle("status", f.runId), { state: "running", codexHeld: true });
+      claude()[1]!.gate.resolve(pass);
+      const paused = await Promise.all([...terminal.values()].map((d) => d.promise));
+      assert.lengthOf(codex(), 4);
+      for (const run of paused) {
+        assert.equal(run.state, "paused");
+        assert.include(status(run).warnings.join(" "), "evals login-codex");
+        assert.equal(status(run).jobs.find((j) => j.harness === "codex")!.failed, 0);
+        terminal.set(run.inputs.runId, Promise.withResolvers<Run>());
+      }
+      automatic = true;
+      const restarted = make();
+      restarted.handle("resume", f.runId);
+      restarted.handle("resume", other);
+    } else {
+      codex()[3]!.gate.resolve(pass);
+      await parallel.promise;
+      assert.isEmpty(notices);
+      for (const a of codex().slice(4)) a.gate.resolve(pass);
+      claude()[1]!.gate.resolve(pass);
+    }
+    const finished = await Promise.all([...terminal.values()].map((d) => d.promise));
+    assert.isTrue(finished.every((run) => run.state === "completed"));
+    const rows = [...readRows(f.dir), ...readRows(otherDir)];
+    assert.lengthOf(
+      rows.filter((row) => row.codexAuthProbe),
+      1,
+    );
+    assert.lengthOf(
+      rows.filter((row) => row.codexAuth),
+      persistent ? 3 : 2,
+    );
+    assert.lengthOf(
+      rows.filter((row) => row.pass),
+      7,
+    );
+    assert.lengthOf(claude(), 3);
+    for (const dir of [f.dir, otherDir]) {
+      const graded = readRows(dir).filter((row) => row.pass);
+      assert.equal(
+        new Set(graded.map((row) => [row.jobId, row.id, row.sample].join("/"))).size,
+        graded.length,
+      );
+    }
+  });
+}
 it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {
   using f = fixture();
   const gate = Promise.withResolvers<typeof pass>();

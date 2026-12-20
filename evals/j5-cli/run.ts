@@ -8,10 +8,9 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
 import type { McpToolUseCase } from "../mcp-tool-use/run.ts";
-import type { PlaybookTrace } from "./playbook-grading.ts";
 import { runClaude } from "./claude.ts";
-import { runCodex } from "./codex.ts";
-import { shellUsage, type Usage } from "./usage.ts";
+import { CodexAuthError, runCodex } from "./codex.ts";
+import { shellUsage } from "./usage.ts";
 import { type McpSample, startMcpServer } from "./mcp.ts";
 import {
   CWD,
@@ -90,7 +89,8 @@ const runOne = async (task: Task) => {
       subscriptionSharing: testCase.subscriptionSharing,
       signal: AbortSignal.timeout(task.timeoutMinutes * 60_000),
     };
-    let run: (PlaybookTrace & { readonly usage: Usage }) | undefined;
+    let run: Awaited<ReturnType<typeof runCodex>> | undefined;
+    let codexAuth: CodexAuthError["classification"] | undefined;
     let error: string | undefined;
     const startedAt = Date.now();
     // Upstream's fake device hosts live for the sample, in this scope.
@@ -100,19 +100,23 @@ const runOne = async (task: Task) => {
       await Effect.runPromise(prepareWorld(sample).pipe(Scope.provide(deviceScope)));
       run =
         harness === "codex" ? await runCodex(sample, options) : await runClaude(sample, options);
+      codexAuth = run.codexAuth;
     } catch (cause) {
+      if (cause instanceof CodexAuthError) codexAuth = cause.classification;
       error = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
     } finally {
       await Effect.runPromise(Scope.close(deviceScope, Exit.void));
     }
     const durationMs = Date.now() - startedAt;
     const graded =
-      run &&
-      gradeRun(
-        testCase,
-        sample.planMode && harness === "codex" ? { ...run, text: run.planText ?? "" } : run,
-      );
-    error ??= graded?.error;
+      run && !codexAuth
+        ? gradeRun(
+            testCase,
+            sample.planMode && harness === "codex" ? { ...run, text: run.planText ?? "" } : run,
+          )
+        : undefined;
+    if (codexAuth) error = "Codex authentication failed: " + codexAuth;
+    else error ??= graded?.error;
     const checks = graded?.checks ?? [];
     const pass = graded?.pass ?? false;
     const row = {
@@ -130,6 +134,7 @@ const runOne = async (task: Task) => {
       shell: sample.shell,
       usage: run?.usage,
       shellUsage: shellUsage.get(sample),
+      codexAuth,
       error,
     };
 

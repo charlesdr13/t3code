@@ -40,6 +40,7 @@ export type Run = {
   inputs: Inputs;
   state: State;
   reason: string | null;
+  codexHeld: boolean;
   finishedAt: string | null;
   jobs: ReturnType<typeof queue>;
   active: Map<number, Task>;
@@ -82,7 +83,7 @@ export const restore = (dir: string): Run => {
   }
   const status = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "status.json"), "utf8")) as Pick<
     Run,
-    "state" | "reason" | "finishedAt"
+    "state" | "reason" | "finishedAt" | "codexHeld"
   >;
   return {
     dir,
@@ -92,6 +93,7 @@ export const restore = (dir: string): Run => {
     usage,
     shell,
     state: status.state,
+    codexHeld: status.codexHeld ?? false,
     reason: status.reason,
     finishedAt: status.finishedAt,
   };
@@ -133,7 +135,7 @@ const timing = ({ inputs, finishedAt }: Run) => {
 
 const versionLabel = (version: string) => (version === "unknown" ? "unverified" : version);
 
-const warnings = ({ dir, inputs }: Run) => {
+const warnings = ({ dir, inputs, codexHeld }: Run) => {
   const file = NodePath.join(dir, "warnings.log");
   const versions = inputs.plan.jobs.flatMap(({ jobId, harness, baseline }) => {
     const current = inputs.versions[harness];
@@ -143,6 +145,11 @@ const warnings = ({ dir, inputs }: Run) => {
       `${jobId} CLI ${prior} → ${current}. A CLI change may explain differences from baseline.`,
     ];
   });
+  if (codexHeld)
+    versions.unshift(
+      "Codex authentication failed. Sign in again with evals login-codex, then run evals resume " +
+        inputs.runId,
+    );
   return NodeFS.existsSync(file)
     ? versions.concat(NodeFS.readFileSync(file, "utf8").trim().split("\n"))
     : versions;
@@ -152,6 +159,8 @@ export const status = (run: Run) => ({
   runId: run.inputs.runId,
   dir: run.dir,
   state: run.state,
+  codexHeld: run.codexHeld,
+  modelManifest: run.inputs.plan.modelManifest,
   reason: run.reason,
   finishedAt: run.finishedAt,
   ...timing(run),

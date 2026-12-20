@@ -62,13 +62,20 @@ Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved pl
 
 ## Local capacity and optional services
 
-The first submission starts a scheduler on a private local socket. Worktrees under one OS account share it. It continues after the client exits and shuts down after an idle grace period. On Linux with a systemd user manager and `systemd-run`, it starts in a separate scope so closing the submitting agent leaves it running. Check `~/.j5-evals/scheduler.log` for uncaught errors after an interruption. All execution stays on that machine. The scheduler shares free slots between runs, then interleaves jobs. Each sample reserves Haiku capacity as well as its harness slot. The default limits are four host slots, two Claude, one Codex and four Haiku. Codex stays serialized on one login to avoid a refresh race.
+The first submission starts a scheduler on a private local socket. Worktrees under one OS account share it. It continues after the client exits and shuts down after an idle grace period. On Linux with a systemd user manager and `systemd-run`, it starts in a separate scope so closing the submitting agent leaves it running. Check `~/.j5-evals/scheduler.log` for uncaught errors after an interruption. All execution stays on that machine.
+
+The scheduler shares slots between runs, then interleaves jobs. Each sample reserves one host slot, one harness slot and one Haiku slot. Defaults allow four samples total, up to four Codex or two Claude, with four shared Haiku slots. Parallel samples draw on the same subscription limits as your other agents. Reduce `codex` to one to serialize use of the dedicated login.
+
+All Codex workers share the same eval-only device login. Simultaneous token refreshes can invalidate it. On an authentication error the scheduler stops launching Codex samples across builders, drains those already running and retries one affected sample in a fresh process. Successful authentication restores parallel work. Failed attempts count as infrastructure errors and keep the same sample number on retry. Look for `codexAuth` on authentication failures and `codexAuthProbe: true` on the single recovery attempt in `results.jsonl`.
+
+If authentication fails again, `evals status` shows `codexHeld: true` and configured notifications alert affected builders. Claude work continues, including in mixed runs. Once only held work remains the run pauses. Sign in again once with `evals login-codex`, then run `evals resume "$run"` for each affected run, even if its Claude jobs are still running. Completed samples are preserved.
 
 Neither ClickHouse nor J5 is required. The scheduler reads optional `~/.j5-evals/config.json` at startup. Omit unused entries. Use private credential files and HTTPS or loopback endpoints.
 
 ```json
 {
   "host": 4,
+  "codex": 4,
   "claude": 2,
   "haiku": 4,
   "clickHouse": {

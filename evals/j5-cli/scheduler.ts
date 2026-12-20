@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import {
   allocate,
   complete,
+  done,
   firstPass,
   record,
   regression,
@@ -27,7 +28,7 @@ export type Pool = {
   execute: (slot: number, task: Task) => Promise<Result>;
   close: () => Promise<void>;
 };
-export type Event = "first pass" | "regression" | "paused" | "final";
+export type Event = "first pass" | "regression" | "Codex held" | "paused" | "final";
 type Active = Run & { pool: Pool; recent: string[]; closing: boolean };
 export type Command = "status" | "failures" | "case" | "pause" | "resume" | "cancel";
 export const createScheduler = (
@@ -37,6 +38,17 @@ export const createScheduler = (
   notify: (run: Run, event: Event, detail?: string) => void,
 ) => {
   const runs: Active[] = [];
+  const holdFile = NodePath.join(root, "codex-held");
+  let held = NodeFS.existsSync(holdFile);
+  let recovering = false;
+  const release = (run: Run) => {
+    if (!run.codexHeld) return;
+    NodeFS.rmSync(holdFile, { force: true });
+    held = false;
+    run.codexHeld = false;
+  };
+  const pending = (run: Run, harness: Task["harness"]) =>
+    run.jobs.some((j) => j.settings.harness === harness && j.cells.some((c) => !done(c)));
   const directory = (id: string) => {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid run ID");
     return NodePath.join(root, id);
@@ -60,20 +72,22 @@ export const createScheduler = (
           : run.state === "stopping"
             ? "stopped"
             : "completed";
-    if (run.state !== "paused") run.finishedAt = new Date().toISOString();
+    if (run.state !== "paused") {
+      run.finishedAt = new Date().toISOString();
+      run.codexHeld = false;
+    }
     save(run);
     notify(run, run.state === "paused" ? "paused" : "final");
     pump();
   };
   const settle = (run: Active) => {
+    if (run.codexHeld && run.state === "running" && !pending(run, "claude")) run.state = "pausing";
     if (!run.active.size && (run.state !== "running" || complete(run.jobs))) void finish(run);
   };
-  const execute = async ({
-    run,
-    slot,
-    cell,
-    task,
-  }: NonNullable<ReturnType<typeof allocate<Active>>>) => {
+  const execute = async (
+    { run, slot, cell, task }: NonNullable<ReturnType<typeof allocate<Active>>>,
+    probe: boolean,
+  ) => {
     const startedAt = new Date().toISOString();
     let result: Result;
     try {
@@ -91,6 +105,7 @@ export const createScheduler = (
     const { model, harness, catalog, effort, id, jobId, sample, attempt, kind } = task;
     const row = {
       ...result,
+      ...(probe ? { codexAuthProbe: true } : {}),
       model,
       harness,
       catalog,
@@ -110,8 +125,17 @@ export const createScheduler = (
     };
     append(run, row);
     record(cell, row);
+    if (probe) recovering = false;
+    if (harness === "codex" && result.codexAuth) {
+      if (probe) {
+        NodeFS.writeFileSync(holdFile, "");
+        held = true;
+      } else recovering = true;
+    }
     run.recent.push(
-      result.unsupported ? "" : (result.error?.split("\n")[0]?.replace(/\d+/g, "#") ?? ""),
+      result.unsupported || result.codexAuth
+        ? ""
+        : (result.error?.split("\n")[0]?.replace(/\d+/g, "#") ?? ""),
     );
     if (run.recent.length > 5) run.recent.shift();
     if (regression(cell)) {
@@ -128,8 +152,10 @@ export const createScheduler = (
     } else if (
       run.state === "running" &&
       result.error &&
+      !result.codexAuth &&
       !result.unsupported &&
-      (cell.errors >= 2 || run.recent.filter((e) => e === run.recent.at(-1)).length >= 2)
+      (cell.errors - cell.authErrors >= 2 ||
+        run.recent.filter((e) => e === run.recent.at(-1)).length >= 2)
     ) {
       run.state = "pausing";
       run.reason = "Repeated infrastructure errors in " + jobId + " / " + id;
@@ -140,8 +166,22 @@ export const createScheduler = (
     pump();
   };
   function pump() {
-    for (let next = allocate(runs, budget); next; next = allocate(runs, budget)) {
-      void execute(next);
+    if (held) {
+      for (const run of runs) {
+        if (run.closing || run.codexHeld || run.state !== "running" || !pending(run, "codex"))
+          continue;
+        run.codexHeld = true;
+        save(run);
+        notify(run, "Codex held");
+        settle(run);
+      }
+    }
+    for (
+      let next = allocate(runs, budget, recovering);
+      next;
+      next = allocate(runs, budget, recovering)
+    ) {
+      void execute(next, recovering && next.task.harness === "codex");
     }
   }
   const start = (run: Run, tokenFile?: string) => {
@@ -153,6 +193,7 @@ export const createScheduler = (
       recent: [],
       closing: false,
     };
+    release(current);
     if (run.inputs.plan.stopOnRegression && run.jobs.some((j) => j.cells.some(regression)))
       current.state = "stopping";
     save(current);
@@ -187,6 +228,7 @@ export const createScheduler = (
                 ? "stopped"
                 : "interrupted";
         if (run.state === "cancelled" || run.state === "stopped") {
+          run.codexHeld = false;
           run.finishedAt = new Date().toISOString();
           notify(run, "final");
         }
@@ -210,6 +252,7 @@ export const createScheduler = (
         void finish(active);
       } else if (command === "cancel" && ["paused", "interrupted"].includes(run.state)) {
         run.state = "cancelled";
+        run.codexHeld = false;
         run.finishedAt = new Date().toISOString();
         save(run);
         notify(run, "final");
@@ -217,6 +260,10 @@ export const createScheduler = (
         active.state = "pausing";
         save(active);
         settle(active);
+      } else if (command === "resume" && active?.state === "running" && active.codexHeld) {
+        release(active);
+        save(active);
+        pump();
       } else if (command === "resume" && !active && ["paused", "interrupted"].includes(run.state)) {
         return start(run, tokenFile);
       } else throw new Error("Cannot " + command + " a " + run.state + " run");

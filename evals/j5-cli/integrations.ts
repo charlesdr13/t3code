@@ -10,6 +10,7 @@ import { digest } from "./source.ts";
 
 export type Config = {
   host?: number;
+  codex?: number;
   claude?: number;
   haiku?: number;
   clickHouse?: { url: string; user: string; passwordFile: string };
