@@ -38,8 +38,8 @@ const daemon = async () => {
       NodeFS.writeFileSync(marker, "");
       return dockerPool(run, tokenFile);
     },
-    (run, event) => {
-      publish(run, event);
+    (run, event, detail) => {
+      publish(run, event, detail);
       if (event === "final")
         void NodeFS.promises
           .rm(NodePath.join(run.dir, "source"), { recursive: true, force: true })
