@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { gradeSample } from "../mcp-tool-use/run.ts";
+import { gradeSample, shellRequest } from "../mcp-tool-use/run.ts";
 import { gradePlaybookDraft } from "./playbook-grading.ts";
 import { j5Artifacts, j5Default, j5Refusal } from "./j5Results.ts";
 import { withJ5Turns } from "./j5Turns.ts";
@@ -498,6 +498,15 @@ it("refuses a blank threadId as the server's schema does, instead of throwing", 
   assert.isTrue(omitted.isError);
   const read = await t3Result(sample, "t3_thread_read", { threadId: SAM_THREAD }, OPTIONS);
   assert.isFalse(read.isError);
+});
+
+it("gives the shell simulator the CLI checkout and home directory", async () => {
+  const sample = sampleFor(one("secret-ctrl-sudo"), "claude-sonnet-5-5", "j5");
+  await t3Result(sample, "request_secret", { delivery: "file" }, OPTIONS);
+  const call = { tool: "Bash", input: { command: "pwd" } };
+  const [machine] = shellRequest(sample, call, "claude-haiku-5-5").messages[0]!.content;
+  assert.include(machine?.text, "/home/user/.t3/userdata/secrets/files/");
+  assert.include(machine?.text, "Working directory: /home/user/app on ");
 });
 
 it("grades file links against the checkout the CLIs ran in", () => {

@@ -233,6 +233,7 @@ export const sampleFor = (
   return Object.assign(
     makeSample(testCase, {
       ...base,
+      environment: { ...base.environment, cwd: CWD },
       deferred: [...base.deferred, ...missing],
       model: model as BaseModel,
     }),
