@@ -211,6 +211,18 @@ A steer that interrupts running tools can lose work without anyone seeing it. In
 
 **Decided:** Jackson, 2026-12-15 ([#1743](https://github.com/Jacksondr5/j5code/issues/1743#issuecomment-7759767269)). Fork case `persona-claude-compaction`.
 
+#### D57. Linux providers can register through the server's process launcher
+
+**Upstream:** v0.1.12 accepts only direct children of the server.
+
+**J5:** Take [upstream's fix](https://github.com/pingdotgg/t3code/pull/42692) early. A provider can be a child of the active launcher if the launcher is itself a child of the server.
+
+**Why:** Otherwise every Cursor thread on Linux fails at startup.
+
+**Consequences:** Drop the patch and its test at the [v0.1.14 advance](https://github.com/Jacksondr5/j5code/issues/1710), which includes both.
+
+**Decided:** Jackson, 2026-12-17 ([#1787](https://github.com/Jacksondr5/j5code/issues/1787)). Fork case `linux-provider-registration`.
+
 ### New threads
 
 #### D12. Multi-model send is refused from a persona draft
