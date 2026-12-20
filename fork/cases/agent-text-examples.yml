@@ -1,0 +1,8 @@
+what: Local and CI checks report missing examples for J5 tool results.
+seam: One agent-text:check script in the root package.json calls the J5 checker.
+home: apps/server/scripts/j5/agent-text/check.mjs
+decision: zone-2
+issue: 1803
+drop_when: Upstream provides the same check for J5 tool handlers.
+paths:
+  - package.json
