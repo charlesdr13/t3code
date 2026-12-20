@@ -6,6 +6,7 @@ import * as NodeUtil from "node:util";
 import type { Pool } from "./scheduler.ts";
 import type { Run } from "./records.ts";
 import type { Result } from "./schedule.ts";
+import { sanitize } from "./integrations.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 const docker = async (...args: string[]) =>
@@ -123,6 +124,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
       const name = await pending.finally(() => spawning.delete(pending));
       if (closed) throw new Error("Cancelled");
       const token = NodeFS.readFileSync(tokenFile, "utf8").trim();
+      if (!token) throw new Error("Empty Claude token file.");
       const args = [
         "exec",
         "-i",
@@ -141,7 +143,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
       child.child.stdin?.on("error", () => {}).end(JSON.stringify(task));
       try {
         const { stdout } = await child;
-        const result = JSON.parse(stdout.replaceAll(token, "[redacted]")) as Result;
+        const result = JSON.parse(sanitize(JSON.parse(stdout), [token])) as Result;
         if (typeof result.pass !== "boolean" || !Number.isFinite(result.durationMs))
           throw new Error("Invalid worker response");
         return result;
@@ -150,13 +152,11 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
           await docker("rm", "-f", name);
           slots.delete(slot);
         }
-        throw new Error(
-          "Worker process failed: " +
-            (cause instanceof Error ? cause.message : String(cause))
-              .replaceAll(token, "[redacted]")
-              .slice(-2000),
-          { cause },
-        );
+        const detail = JSON.parse(
+          sanitize(cause instanceof Error ? cause.message : String(cause), [token]),
+        ) as string;
+        // oxlint-disable-next-line preserve-caught-error -- the child error includes unredacted command output
+        throw new Error("Worker process failed: " + detail.slice(-2000));
       }
     },
     async close() {

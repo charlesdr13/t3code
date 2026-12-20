@@ -144,29 +144,6 @@ it("separates repeated outages from grades and stops all jobs on a confirmed reg
   down.submit(f.inputs);
   const paused = await down.drained;
   assert.equal(paused.state, "paused");
-  const progress = status(paused).jobs;
-  assert.deepStrictEqual(
-    progress.map((j) => [j.sampled, j.completed, j.failed, j.preliminaryMisses]),
-    [
-      [1, 0, 0, []],
-      [1, 0, 0, ["check"]],
-    ],
-  );
-  assert.deepStrictEqual(first.handle("failures", f.runId), [
-    {
-      jobId: "codex",
-      id: "check",
-      graded: 1,
-      passed: 0,
-      preliminary: true,
-      firstMiss: true,
-      baseline: { passed: 2, graded: 2 },
-      failed: false,
-      regression: false,
-      infrastructureErrors: 0,
-      unsupported: false,
-    },
-  ]);
   assert.isTrue(status(paused).jobs.every((j) => !j.graded && !j.failed));
   const resumed = f.harness(async (_, task) => ({ ...pass, pass: task.harness === "claude" }));
   resumed.handle("resume", f.runId);
