@@ -103,6 +103,7 @@ export const createScheduler = (
       startedAt,
       slot,
       commit: run.inputs.provenance.commit,
+      baseline: run.inputs.plan.jobs.find((job) => job.jobId === jobId)!.baseline,
       dispatchMs: Date.now() - Date.parse(startedAt),
       cliVersion: run.inputs.versions[harness],
       runId: run.inputs.runId,

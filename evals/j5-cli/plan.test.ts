@@ -53,6 +53,40 @@ it("validates every job and expands only the requested combinations", () => {
   );
 });
 
+it("keeps one selected baseline run and revision per job", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eval-baseline-"));
+  const path = NodePath.join(dir, "prior.jsonl");
+  try {
+    const [job] = expand(decodeManifest({ commit, jobs: [single] })).jobs;
+    const prior = {
+      runId: "prior",
+      commit: "b".repeat(40),
+      jobId: "job-1",
+      harness: job!.harness,
+      model: job!.model,
+      id: job!.cases[0]!.id,
+      pass: true,
+    };
+    const compare = (second: typeof prior) => {
+      NodeFS.writeFileSync(path, [prior, second].map((row) => JSON.stringify(row)).join("\n"));
+      const request = decodeManifest({
+        commit,
+        jobs: [{ ...single, baseline: { path, jobId: prior.jobId } }],
+      });
+      return expand(request).jobs[0]!.baseline;
+    };
+    assert.throws(() => compare({ ...prior, runId: "different" }), /multiple runs/);
+    assert.throws(() => compare({ ...prior, commit: "c".repeat(40) }), /multiple commits/);
+    assert.include(compare({ ...prior, jobId: "job-2", runId: "other" }), {
+      runId: prior.runId,
+      commit: prior.commit,
+      jobId: prior.jobId,
+    });
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("uses current remote ancestry including tags and leaves staged edits alone", () => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eval-source-"));
   const git = (...args: string[]) =>

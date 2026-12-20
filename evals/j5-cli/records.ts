@@ -21,6 +21,7 @@ export type Inputs = ReturnType<typeof prepare> & {
   runId: string;
   image: string;
   versions: { codex: string; claude: string };
+  commandStartedAt?: string;
   submittedAt: string;
   capacity: Capacity;
 };
@@ -123,14 +124,20 @@ export const failures = (run: Run) =>
       })),
   );
 
+const timing = ({ inputs, finishedAt }: Run) => {
+  const submitted = Date.parse(inputs.submittedAt);
+  const start = Date.parse(inputs.commandStartedAt ?? inputs.submittedAt);
+  const end = finishedAt ? Date.parse(finishedAt) : Date.now();
+  return { wallMs: end - start, preparationMs: submitted - start, scheduledMs: end - submitted };
+};
+
 export const status = (run: Run) => ({
   runId: run.inputs.runId,
   dir: run.dir,
   state: run.state,
   reason: run.reason,
   finishedAt: run.finishedAt,
-  wallMs:
-    (run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(run.inputs.submittedAt),
+  ...timing(run),
   workers: run.active.size,
   warnings: NodeFS.existsSync(NodePath.join(run.dir, "warnings.log"))
     ? NodeFS.readFileSync(NodePath.join(run.dir, "warnings.log"), "utf8").trim().split("\n")
@@ -172,7 +179,7 @@ export const save = (run: Run) => {
       info.state +
       " · " +
       Math.round(info.wallMs / 1000) +
-      "s elapsed",
+      `s elapsed (${Math.round(info.preparationMs / 1000)}s preparing, ${Math.round(info.scheduledMs / 1000)}s since submission)`,
     info.reason ?? "",
     "",
     "Agent tokens — " + tokens(run.usage),

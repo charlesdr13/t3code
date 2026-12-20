@@ -8,6 +8,8 @@ import { loadCases } from "./upstream.ts";
 
 type Job = Manifest["jobs"][number];
 type Prior = {
+  runId?: string;
+  commit?: string;
   jobId?: string;
   id: string;
   model: string;
@@ -28,6 +30,10 @@ const comparison = (job: Job, model: string) => {
     .map((line) => JSON.parse(line) as Prior)
     .filter((row) => jobId === undefined || row.jobId === jobId);
   if (new Set(rows.map((row) => row.jobId)).size > 1) throw new Error("Choose one baseline jobId.");
+  if (new Set(rows.map((row) => row.runId)).size > 1)
+    throw new Error("Baseline job spans multiple runs.");
+  if (new Set(rows.map((row) => row.commit)).size > 1)
+    throw new Error("Baseline job spans multiple commits.");
   if (rows.some((row) => row.model !== model))
     throw new Error(
       "Baseline used " +
@@ -59,9 +65,13 @@ const comparison = (job: Job, model: string) => {
   }
   return {
     rates,
-    sha256: NodeCrypto.createHash("sha256").update(data).digest("hex"),
-    jobId: rows[0]?.jobId,
-    cliVersion: cliVersions[0]!,
+    identity: {
+      sha256: NodeCrypto.createHash("sha256").update(data).digest("hex"),
+      runId: rows[0]!.runId,
+      commit: rows[0]!.commit,
+      jobId: rows[0]!.jobId,
+      cliVersion: cliVersions[0]!,
+    },
   };
 };
 
@@ -107,9 +117,7 @@ export const expand = (request: Manifest) => {
       samples: samples ?? null,
       minSamples: cases.length * (samples ?? 2),
       maxSamples: cases.length * (samples ?? 3),
-      baseline: baseline
-        ? { sha256: baseline.sha256, jobId: baseline.jobId, cliVersion: baseline.cliVersion }
-        : null,
+      baseline: baseline?.identity ?? null,
       cases,
     };
   });

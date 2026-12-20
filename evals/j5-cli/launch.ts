@@ -3,6 +3,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodePerfHooks from "node:perf_hooks";
 import { init, request, root, serve } from "./connection.ts";
 import { build, dockerPool, login, removeOrphans } from "./docker.ts";
 import { decodeManifest, jsonSchema } from "./manifest.ts";
@@ -127,6 +128,7 @@ const cli = async () => {
         request: manifest,
         notifyTo: process.env.EVAL_NOTIFY_TO,
         runId,
+        commandStartedAt: new Date(NodePerfHooks.performance.timeOrigin).toISOString(),
         submittedAt: new Date().toISOString(),
       };
       return await request({ command: "submit", inputs, tokenFile });

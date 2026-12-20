@@ -31,7 +31,8 @@ const fixture = () => {
     request,
     runId,
     capacity,
-    submittedAt: "2026-01-01T00:00:00.000Z",
+    commandStartedAt: "2026-01-01T00:00:00.000Z",
+    submittedAt: "2026-01-01T00:00:12.000Z",
     image: "fixture",
     lock: "locked",
     settings: "settings",
@@ -180,6 +181,14 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   const passwordFile = NodePath.join(f.root, "token");
   NodeFS.writeFileSync(passwordFile, "fixture-password");
   f.inputs.notifyTo = "agent:example";
+  const prior = {
+    runId: "before",
+    commit: "a".repeat(40),
+    jobId: "previous",
+    cliVersion: "fixture",
+    sha256: "digest",
+  };
+  f.inputs.plan.jobs[0]!.baseline = prior;
   const cases = f.inputs.plan.jobs[0]!.cases;
   for (let i = 1; i <= 24; i++) cases.push({ ...cases[0]!, id: "late-" + i });
   const runner = f.harness(
@@ -202,6 +211,11 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   const ids = [batches.slice(0, 2), batches.slice(2)].map((pair) =>
     pair.flat().map((row) => JSON.parse(row).id),
   );
+  const payloads = batches[0]!.map((row) => JSON.parse(JSON.parse(row).payload));
+  const progress = payloads[0].status;
+  assert.equal(progress.preparationMs, 12000);
+  assert.equal(progress.wallMs, progress.preparationMs + progress.scheduledMs);
+  assert.deepStrictEqual(payloads.find((row) => row.jobId === "codex").baseline, prior);
   assert.equal(new Set(ids[0]).size, 53);
   assert.deepStrictEqual(ids[0], ids[1]);
   assert.notMatch(JSON.stringify(batches), /fixture-password|hidden-value|invented-token/);

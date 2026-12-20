@@ -39,7 +39,7 @@ Use `evals schema` for the JSON Schema. All run settings live in the manifest.
 - Choose a harness and either `cases` or a `suite` per job. On the default J5 catalog, `j5` runs J5 cases, `core` adds upstream orchestration and threads-vs-tasks, and `all` includes the remaining upstream cases. Harness eligibility and J5 replacements apply. For the original upstream tools and cases set `catalog` to `upstream`.
 - Omit `model` or set `tier` to `floor` for N−1 Sonnet or Sol (N when no earlier generation exists). Choose an explicit model ID to pin a comparison. Each job runs one model. Defaults are high effort, eight turns unless the case specifies its own limit, and ten minutes per sample.
 - The default is two samples per case plus a third on disagreement. Set `samples` to a positive integer for a fixed count. A case fails when half or more of its graded samples fail.
-- To compare, set the job's `baseline` to a results file path, or `{"path":"prior/results.jsonl","jobId":"job-1"}` for a multi-job file. Relative paths start at your current directory. Match harness, catalog, model and CLI version. Formerly perfect cases go first. The scheduler brings forward confirmation of a miss while covering new cases. A confirmed failure of a formerly perfect case is a regression. Set `"stopOnRegression":true` at the top level to stop scheduling across all jobs and drain in-flight samples.
+- To compare, set the job's `baseline` to a results file path, or `{"path":"prior/results.jsonl","jobId":"job-1"}` for a multi-job file. Relative paths start at your current directory. Each selected job must come from one run at one revision. The comparison keeps its run ID and commit when available. Match harness, catalog, model and CLI version. Formerly perfect cases go first. The scheduler brings forward confirmation of a miss while covering new cases. A confirmed failure of a formerly perfect case is a regression. Set `"stopOnRegression":true` at the top level to stop scheduling across all jobs and drain in-flight samples.
 
 ## Inspect and control
 
@@ -54,7 +54,7 @@ evals cancel "$run"
 
 Use the receipt's run ID for `$run`. Commands return JSON. Pause lets current samples finish. Cancel stops workers and keeps completed results. Repeated infrastructure errors pause the run and count separately from grades. Fix the cause, then resume with the provider login available. After interruption, explicit resume rebuilds pending samples from the saved plan and results at the same SHA. Leave the active checkout and Docker image in place.
 
-Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved plan in `manifest.json`, streaming attempts in `results.jsonl`, status and a combined `summary.md`. Status separates cases sampled, first misses, pending confirmations and final failures. The summary reports elapsed time, grades and usage. Each attempt records harness time in `durationMs` and dispatch through worker completion in `dispatchMs`. The latter includes setup and process startup. Use elapsed run time for throughput because samples overlap. API prices measure load on a subscription. Treat traces as private. Results stay on disk until you remove them.
+Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved plan in `manifest.json`, streaming attempts in `results.jsonl`, status and a combined `summary.md`. Status separates cases sampled, first misses, pending confirmations and final failures. The summary reports elapsed time, grades and usage. Each attempt records harness time in `durationMs` and dispatch through worker completion in `dispatchMs`. The latter includes setup and process startup. Use `wallMs` for command-to-finish time. It includes `preparationMs` for setup through image build and `scheduledMs` for time since submission, including pauses. Sample times overlap. API prices measure load on a subscription. Treat traces as private. Results stay on disk until you remove them.
 
 ## Local capacity and optional services
 
@@ -86,6 +86,8 @@ Use a separate ClickHouse account with only `SELECT` on `j5_cli_evals`. The runn
 ```sql
 SELECT run_id, JSONExtractString(payload, 'startedAt') AS started,
        JSONExtractString(payload, 'jobId') AS job,
+       JSONExtractString(payload, 'baseline', 'runId') AS baseline_run,
+       JSONExtractString(payload, 'baseline', 'commit') AS baseline_sha,
        JSONExtractString(payload, 'model') AS model,
        JSONExtractUInt(payload, 'sample') AS sample,
        JSONExtractUInt(payload, 'attempt') AS attempt,
