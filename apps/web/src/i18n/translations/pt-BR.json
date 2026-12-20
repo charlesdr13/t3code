@@ -13596,6 +13596,39 @@
   "5fb4503cda004688": "Nenhum Roteiro correspondente.",
   "f779a72ee1ea05e0": "Escolha um projeto para ver os Roteiros desse projeto.",
   "4afec7c7ad25bb11": "Nenhuma Persona disponível encontrada.",
+  "18776dddf0760f10": [
+    "É a primeira vez que você usa o J5 Code? Abra o link que ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " exibe no seu computador e digite seu nome quando solicitado, ou use o aplicativo para desktop."
+  ],
+  "43b5f49469d9d47d": [
+    "Para conectar este navegador, execute ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " em um terminal nesse computador, usando o nome que você digitou. Se você usa o J5 Connect, execute ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " com seu e-mail de login em vez disso."
+  ],
+  "f36f7b3101ec0a4e": "Escolha “Adicionar link de pareamento” abaixo e depois “Adicionar ambiente”. Cole a URL de pareamento exibida em “Host”.",
   "c9f87c8a36c158ab": "Capitão. {title}",
   "e54d1315437e2513": "Equipes",
   "4fdb7d341b668e25": "Aprovar novas Equipes automaticamente",

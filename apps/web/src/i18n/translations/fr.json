@@ -13596,6 +13596,39 @@
   "5fb4503cda004688": "Aucun Scénario correspondant.",
   "f779a72ee1ea05e0": "Choisissez un projet pour voir ses Scénarios.",
   "4afec7c7ad25bb11": "Aucune Persona disponible.",
+  "18776dddf0760f10": [
+    "Vous utilisez J5 Code pour la première fois ? Ouvrez le lien affiché par ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur votre ordinateur et saisissez votre nom quand il vous est demandé, ou utilisez l’application de bureau."
+  ],
+  "43b5f49469d9d47d": [
+    "Pour connecter ce navigateur, exécutez ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " dans un terminal sur cet ordinateur, avec le nom que vous avez saisi. Si vous utilisez J5 Connect, exécutez plutôt ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " avec votre adresse e-mail de connexion."
+  ],
+  "f36f7b3101ec0a4e": "Choisissez « Ajouter un lien d’appairage » ci-dessous, puis « Ajouter un environnement ». Collez l’URL d’appairage affichée dans « Hôte ».",
   "c9f87c8a36c158ab": "Capitaine. {title}",
   "e54d1315437e2513": "Équipes",
   "4fdb7d341b668e25": "Approuver automatiquement les nouvelles Équipes",

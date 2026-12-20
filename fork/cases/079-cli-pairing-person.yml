@@ -1,5 +1,5 @@
 what: The CLI's pairing link names the Owner it is for, a running server makes it, ending a session ends its renewal, and `auth connect` joins a J5 Connect.
-seam: auth.ts and pair.ts build auth through cliEnvironmentAuth, spread personPairingFlags and pairingScopesFlag, and call pairingLinkFromCli; up.ts adds --person to its pair hint.
+seam: auth.ts and pair.ts use J5 flags/auth; CLI commands call ownerPairingCommand, up.ts wraps its hint with first-owner guidance, and hosted onboarding renders HostedPairingGuidance.
 home: apps/server/src/j5/sharing/cliPairing.ts
 decision: D36
 issue: 636
@@ -8,5 +8,7 @@ paths:
   - apps/server/src/cli/auth.ts
   - apps/server/src/cli/pair.ts
   - apps/server/src/cli/pair.test.ts
+  - apps/server/src/cli/config.ts
   - apps/server/src/cli/up.ts
   - apps/server/src/cli/up.test.ts
+  - apps/web/src/components/HostedEmptyState.tsx

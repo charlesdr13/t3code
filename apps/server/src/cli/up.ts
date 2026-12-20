@@ -9,6 +9,7 @@ import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { withFirstOwnerPairingGuidance } from "../j5/cli/pairingHints.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
@@ -136,6 +137,7 @@ const resolveHints = Effect.fn("cli.up.resolve_hints")(function* (baseDir: Optio
   return {
     run: yield* command(""),
     pair: yield* command("pair"),
+    serviceStatus: yield* command("service status"),
     up: yield* command("up"),
     upNoLan: yield* command("up", ["--no-lan"]),
     connect: yield* command("connect"),
@@ -205,11 +207,7 @@ const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints
       ? ["On your other device, sign in to T3 Connect with the same account."]
       : []),
     // J5 (register D36): `j5 pair` names the Owner a device is for.
-    ...(routes.lan
-      ? [
-          `Run \`${hints.pair} --person <your name>\`, or \`--email <your account email>\` with a J5 Connect account. Use the code on your other device.`,
-        ]
-      : []),
+    ...(routes.lan ? [withFirstOwnerPairingGuidance(hints.pair, hints.serviceStatus)] : []),
     ...(routes.connect || routes.lan
       ? []
       : [

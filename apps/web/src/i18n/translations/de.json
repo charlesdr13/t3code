@@ -13598,6 +13598,39 @@
   "5fb4503cda004688": "Keine passenden Ablaufpläne.",
   "f779a72ee1ea05e0": "Wähle ein Projekt aus, um seine Ablaufpläne zu sehen.",
   "4afec7c7ad25bb11": "Keine verfügbaren Personas gefunden.",
+  "18776dddf0760f10": [
+    "Zum ersten Mal bei J5 Code? Öffne den Link, den ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " auf deinem Computer ausgibt, und gib deinen Namen ein, wenn du dazu aufgefordert wirst. Du kannst auch die Desktop-App verwenden."
+  ],
+  "43b5f49469d9d47d": [
+    "Um diesen Browser zu verbinden, führe ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " in einem Terminal auf diesem Computer aus und verwende den Namen, den du eingegeben hast. Wenn du J5 Connect nutzt, führe stattdessen ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " mit deiner Anmelde-E-Mail-Adresse aus."
+  ],
+  "f36f7b3101ec0a4e": "Wähle unten „Kopplungslink hinzufügen“ und dann „Umgebung hinzufügen“. Füge die ausgegebene Pairing-URL in „Host“ ein.",
   "c9f87c8a36c158ab": "Kapitän. {title}",
   "e54d1315437e2513": "Crews",
   "4fdb7d341b668e25": "Neue Crews automatisch genehmigen",

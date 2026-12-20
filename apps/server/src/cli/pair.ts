@@ -5,6 +5,7 @@ import {
   PortSchema,
 } from "@t3tools/contracts";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import { ownerPairingCommand } from "@t3tools/shared/j5/pairingCommand";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
@@ -560,7 +561,7 @@ export const pairCommand = Command.make("pair", {
           serverVersion: target.descriptor.serverVersion,
           serverProtocolVersion,
           // J5: J5 ships no npm package; the matching release's own `j5` pairs (FORK.md case 40).
-          pairCommand: `j5 pair${baseDirArgs}`,
+          pairCommand: ownerPairingCommand(`j5 pair${baseDirArgs}`),
         });
       }
 

@@ -123,6 +123,38 @@ const caller = RemoteDelegation.layer.pipe(
   Layer.provideMerge(layerLinkingEnvironment(here)),
 );
 
+it.effect("refuses linked worktree isolation with advice for a J5 tool", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteDelegation.RemoteDelegation;
+    const scope = yield* requireThreadScope(
+      {
+        environmentId: here.environmentId,
+        requestNamespace: "session",
+        thread: {
+          threadId: parent.id,
+          providerInstanceId: parent.providerInstanceId,
+          providerSessionId: "session",
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      },
+      "delegate_task",
+    );
+    const failure = yield* remote
+      .delegate(scope, {
+        task: "Run the suite.",
+        target: { environmentId: peer.environmentId, projectId },
+        isolation: "worktree",
+      })
+      .pipe(Effect.flip);
+    expect(failure.code).toBe("invalid_request");
+    expect(failure.message).toBe(
+      'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use j5_spawn_agent only for an explicitly requested Peer Agent, with environment_id, project_id and workspace: { type: "worktree", base_ref: "<branch or commit>" }.',
+    );
+  }).pipe(Effect.provide(caller)),
+);
+
 it.effect("delivers a delegated persona with the receiving link's access level", () =>
   Effect.scoped(
     Effect.gen(function* () {
