@@ -219,7 +219,7 @@ tags. It stops the runner on any other job. Cleanup removes signing keychains a 
 `~/setup-pnpm`, `~/.electron-gyp`, `~/Library/Caches/electron`, the notarytool cache and the runner's
 work folder.
 
-### Checking an unsigned build in a disposable Mac VM
+### Checking a build in a disposable Mac VM
 
 From a trusted checkout, the repository owner can run
 `node scripts/j5/mac-runner.ts vm start <full-commit-sha>` during an exclusive idle window. Review
@@ -240,6 +240,43 @@ Prepare the base from Apple media with a dedicated auto-login GUI user, the Tart
 (v0.16.0) as a GUI LaunchAgent, SSH off, Gatekeeper and SIP on, Xcode 27.2, and a `~/tools` shell
 file setting PATH for Node, pnpm and Rust. Leave out accounts, credentials, signing identities and
 workspaces. Keep the base powered off between jobs.
+
+#### Signed verification
+
+Use this only for a reviewed commit at the tip of `j5/main`. Reserve the Mac exclusively, check
+that no Simulators are running or reserved, and check memory pressure before each command. Run
+one at a time, using the same full commit ID for both.
+
+```sh
+node scripts/j5/mac-runner.ts vm sign "$sha" desktop
+node scripts/j5/mac-runner.ts vm sign "$sha" cli
+```
+
+Each command creates a fresh clone. The desktop job uses the signed release build and checks
+the mounted app's bundle ID, Developer ID team, strict code signature, stapled ticket and
+Gatekeeper assessment. The CLI job runs the startup tests, builds the signed archive, waits for
+Apple to accept the submission, checks its team and hardened runtime, and smoke-tests it. A bare
+executable cannot carry a stapled ticket. Both submit to Apple and discard the output. Neither
+registers a runner, uploads artifacts to GitHub or changes which runner a workflow uses. Keep
+using the hosted jobs and the manual backup above for releases.
+
+The base needs the Developer ID G2 intermediate. Verify the SSH host key before connecting.
+In the controller's private config, set `vmSigningProvider` to the absolute path of an owner-only
+executable outside the checkout. The controller rechecks the GitHub owner and main tip before
+calling it with the SHA and target. The provider reads the guest's one-use PEM certificate from
+stdin. At the credential source, encrypt a UTF-8 JSON object with the same five signing inputs
+as J5 Signed macOS Build (`CSC_LINK` as base64 P12, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` as PEM,
+`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) and `APPLE_TEAM_ID`. Return only the binary CMS envelope
+on stdout, for example with `openssl cms -encrypt -binary -aes256 -outform DER "$recipient"`.
+The provider must use pipes for secret inputs and keep them out of arguments, logs and config.
+Only inside the guest do the macOS Keychain tools take passwords as command arguments.
+
+The guest creates its recipient key, signing files and temporary keychain on a RAM disk.
+The controller and the Mac relay the encrypted envelope over SSH and Tart stdin. The host,
+base image, provider, reviewed source and dependencies are trusted. Clone deletion alone
+does not securely erase disk blocks or backups.
+
+#### Stopping or recovering a VM
 
 Ctrl-C or a disconnected controller cancels the build. Use `vm status` to check for a running
 job or an interrupted cleanup. Use `vm stop` to request cancellation or remove an orphaned clone,

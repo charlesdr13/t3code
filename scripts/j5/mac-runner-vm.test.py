@@ -1,4 +1,7 @@
+import base64
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -11,6 +14,9 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("vm", Path(__file__).with_name("mac-runner-vm.py"))
 vm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vm)
+spec = importlib.util.spec_from_file_location("sign", Path(__file__).with_name("mac-runner-vm-sign.py"))
+sign = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sign)
 
 
 class MacVMTests(unittest.TestCase):
@@ -64,6 +70,67 @@ class MacVMTests(unittest.TestCase):
         with patch.object(vm.select, "select", return_value=([], [], [])):
             with self.assertRaisesRegex(SystemExit, "cancelled"):
                 vm.build(self.lease, "b" * 40, [])
+
+    def test_cancel_during_credential_handoff_does_not_forward_input(self):
+        machine = Mock()
+        machine.poll.return_value = None
+        job = Mock(stdin=io.BytesIO())
+        job.poll.return_value = None
+
+        def ready(readers, writers, errors, timeout):
+            if job.poll.called:
+                (self.lease / "cancel").touch()
+                return [sys.stdin], [], []
+            return [], [], []
+
+        with patch.object(vm, "output"), patch.object(vm.select, "select", side_effect=ready), \
+                patch.object(subprocess, "Popen", side_effect=[machine, job]), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess("tart", 0)), \
+                patch.object(os, "read", return_value=b"fixture"):
+            with self.assertRaisesRegex(SystemExit, "cancelled"):
+                vm.build(self.lease, "b" * 40, [], "desktop", "sign")
+        self.assertEqual(job.stdin.getvalue(), b"")
+
+    def test_guest_only_accepts_the_signing_fields_and_removes_the_recipient_key(self):
+        values = dict(CSC_LINK="fixture", CSC_KEY_PASSWORD="fixture", APPLE_API_KEY="fixture",
+                      APPLE_API_KEY_ID="EXAMPLE", APPLE_API_ISSUER="fixture", APPLE_TEAM_ID="TEAM")
+        for payload in [values, dict(values, PATH="/other"), dict(values, APPLE_API_KEY_ID="../key"),
+                        dict(values, APPLE_API_ISSUER="")]:
+            output = io.StringIO()
+
+            def seal():
+                cert = base64.b64decode(output.getvalue().split()[1])
+                pem = subprocess.check_output(["openssl", "x509", "-inform", "DER"], input=cert)
+                Path("public.pem").write_bytes(pem)
+                envelope = subprocess.check_output(
+                    ["openssl", "cms", "-encrypt", "-binary", "-aes256", "-outform", "DER", "public.pem"],
+                    input=json.dumps(payload).encode())
+                return base64.b64encode(envelope) + b"\n"
+
+            with patch.dict(os.environ, RUNNER_TEMP=str(Path.cwd())), patch.object(sys, "stdout", output), \
+                    patch.object(sys, "stdin") as stream:
+                stream.buffer.readline.side_effect = seal
+                if payload is values:
+                    self.assertEqual(sign.credentials(Path.cwd()), values)
+                else:
+                    with self.assertRaisesRegex(SystemExit, "Invalid signing inputs"):
+                        sign.credentials(Path.cwd())
+            self.assertFalse(Path("recipient.key").exists())
+            self.assertNotIn("fixture", output.getvalue())
+
+    def test_failed_build_removes_signing_files_without_exposing_child_output(self):
+        scripts = Path("scripts/j5")
+        scripts.mkdir(parents=True)
+        (scripts / "prepare-macos-signing.sh").write_text(
+            'mkdir "$RUNNER_TEMP/j5-signing.test"\necho "$CSC_KEY_PASSWORD" >&2\nexit 1\n')
+        (scripts / "remove-macos-signing.sh").write_text('rmdir "$J5_SIGNING_DIR"\n')
+        Path("security").write_text("#!/bin/sh\necho '0 valid identities found'\n")
+        Path("security").chmod(0o755)
+        with patch.dict(os.environ, PATH=str(Path.cwd()) + ":" + os.environ["PATH"]), \
+                patch.object(sign, "credentials", return_value=dict(APPLE_TEAM_ID="TEAM", CSC_KEY_PASSWORD="fixture")):
+            with self.assertRaisesRegex(SystemExit, "^Signing preparation failed[.]$"):
+                sign.sign(Path.cwd(), "desktop")
+        self.assertFalse(Path("j5-signing.test").exists())
 
     def test_failed_delete_holds_lease_until_recovery_and_preserves_base(self):
         self.clone.mkdir()

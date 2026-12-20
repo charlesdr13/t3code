@@ -184,6 +184,11 @@ describe("parseMacRunnerConfig", () => {
     ["bad JSON", "{", "is not valid JSON"],
     ["no ssh", "{}", "ssh is required"],
     ["an ssh option", JSON.stringify({ ssh: "-oProxyCommand=x" }), "not an option"],
+    [
+      "a provider on PATH",
+      JSON.stringify({ ssh: "m", vmSigningProvider: "provider" }),
+      "absolute executable",
+    ],
     ["an unknown key", JSON.stringify({ ssh: "m", host: "x" }), "host is not a setting"],
     [
       "a relative runner folder",
@@ -226,6 +231,9 @@ describe("parseArgs", () => {
     [["vm", "start"]],
     [["vm", "start", "abc123"]],
     [["vm", "start", "a".repeat(40), "command"]],
+    [["vm", "sign", "a".repeat(40)]],
+    [["vm", "sign", "a".repeat(40), "other"]],
+    [["vm", "sign", "refs/heads/j5/main", "desktop"]],
     [["vm", "stop", "base"]],
     [["start", "--jobs"]],
     [["start", "--jobs", "0"]],
@@ -243,23 +251,72 @@ describe("owner-only VM controller", () => {
   });
   const login = canonical.split("/")[0]!;
   const owner = [login, canonical, "true", sha].join("\t");
-  const run = (identity: string, env: Record<string, string> = {}, repo?: string) => {
+  const run = (
+    identity: string,
+    env: Record<string, string> = {},
+    repo?: string,
+    target?: string,
+  ) => {
     using folder = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "vm-"));
     const path = (file: string) => NodePath.join(folder.path, file);
-    NodeFS.writeFileSync(path("config"), JSON.stringify({ ssh: "example", vmDir: "~/vm", repo }));
-    NodeFS.writeFileSync(path("gh"), '#!/bin/sh\nprintf "%s\\n" "$IDENTITY"\n', { mode: 0o755 });
-    NodeFS.writeFileSync(path("ssh"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$TRACE"\n', {
-      mode: 0o755,
-    });
+    NodeFS.writeFileSync(
+      path("config"),
+      JSON.stringify({
+        ssh: "example",
+        vmDir: "~/vm",
+        repo,
+        vmSigningProvider: target ? path("provider") : undefined,
+      }),
+    );
+    const executable = (name: string, script: string) =>
+      NodeFS.writeFileSync(path(name), "#!/bin/sh\n" + script, { mode: 0o755 });
+    executable(
+      "gh",
+      'if test -f "$TRACE" && test -n "$SECOND"; then echo "$SECOND"; else echo "$IDENTITY"; fi',
+    );
+    executable(
+      "ssh",
+      `
+      printf "%s\\n" "$@" > "$TRACE"
+      if test -n "$RECIPIENT"; then
+        head -c "$SCRIPT_BYTES" >/dev/null
+        echo "J5-RECIPIENT $RECIPIENT"
+        if read -r envelope; then echo "$envelope" > "$TRACE.sent"; fi
+      fi`,
+    );
+    executable(
+      "provider",
+      `
+      echo called > "$TRACE.provider"
+      echo "private fixture" >&2
+      cat > "$TRACE.pem"
+      case "$RESPONSE" in
+        plain) echo fixture | openssl cms -data_create -binary -outform DER ;;
+        cancel|valid|extra)
+          if test "$RESPONSE" = cancel; then kill -TERM "$PPID"; fi
+          echo fixture | openssl cms -encrypt -binary -aes256 -outform DER "$TRACE.pem"
+          if test "$RESPONSE" = extra; then echo fixture; fi ;;
+        *) echo "bad payload" ;;
+      esac`,
+    );
+
     const result = NodeChildProcess.spawnSync(
       process.execPath,
-      [NodePath.join(import.meta.dirname, "mac-runner.ts"), "vm", "start", sha],
+      [
+        NodePath.join(import.meta.dirname, "mac-runner.ts"),
+        "vm",
+        ...(target ? ["sign", sha, target] : ["start", sha]),
+      ],
       {
         env: {
-          PATH: folder.path,
+          PATH: `${folder.path}:${process.env.PATH ?? ""}`,
           J5_MAC_RUNNER_CONFIG: path("config"),
           IDENTITY: identity,
           TRACE: path("ssh.log"),
+          SCRIPT_BYTES: String(
+            NodeFS.statSync(new URL("mac-runner-vm.py", import.meta.url)).size +
+              NodeFS.statSync(new URL("mac-runner-vm-sign.py", import.meta.url)).size,
+          ),
           ...env,
         },
         encoding: "utf8",
@@ -267,6 +324,9 @@ describe("owner-only VM controller", () => {
     );
     return {
       status: result.status,
+      sent: NodeFS.existsSync(path("ssh.log.sent")),
+      providerCalled: NodeFS.existsSync(path("ssh.log.provider")),
+      output: result.stdout + result.stderr,
       ssh: NodeFS.existsSync(path("ssh.log")) ? NodeFS.readFileSync(path("ssh.log"), "utf8") : "",
     };
   };
@@ -282,9 +342,58 @@ describe("owner-only VM controller", () => {
       run(owner, { GITHUB_ACTIONS: "true" }),
       run(owner, { GITHUB_TRIGGERING_ACTOR: "Other" }),
       run(owner, {}, "Other/repo"),
+      run(owner, { GITHUB_ACTIONS: "true" }, undefined, "desktop"),
+      run(owner.replace(sha, "b".repeat(40)), {}, undefined, "cli"),
     ]) {
       assert.strictEqual(result.status, 1);
       assert.strictEqual(result.ssh, "");
+    }
+  });
+
+  it("requires the guest to request credentials before a signed build can succeed", () => {
+    for (const target of ["desktop", "cli"]) {
+      const result = run(owner, {}, undefined, target);
+      assert.include(result.ssh, "sign " + sha + " " + target);
+      assert.strictEqual(result.status, 1);
+    }
+  });
+
+  it("checks main again before releasing credentials and silences provider errors", () => {
+    const cert = NodeChildProcess.execFileSync(
+      "openssl",
+      [
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-x509",
+        "-nodes",
+        "-keyout",
+        "/dev/null",
+        "-subj",
+        "/CN=job",
+        "-outform",
+        "DER",
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    ).toString("base64");
+    const moved = run(
+      owner,
+      { RECIPIENT: cert, SECOND: owner.replace(sha, "b".repeat(40)) },
+      undefined,
+      "desktop",
+    );
+    assert.strictEqual(moved.status, 1);
+    assert.isFalse(moved.providerCalled);
+    assert.include(moved.output, "current j5/main tip");
+    const invalid = run(owner, { RECIPIENT: cert }, undefined, "desktop");
+    assert.strictEqual(invalid.status, 1);
+    assert.isTrue(invalid.providerCalled);
+    assert.notInclude(invalid.output, "private fixture");
+    assert.notInclude(invalid.output, "bad payload");
+    for (const response of ["valid", "cancel", "plain", "extra"]) {
+      const result = run(owner, { RECIPIENT: cert, RESPONSE: response }, undefined, "desktop");
+      assert.strictEqual(result.sent, response === "valid", response);
+      assert.strictEqual(result.status, response === "valid" ? 0 : 1, response);
     }
   });
 

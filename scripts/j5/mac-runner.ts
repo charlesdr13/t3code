@@ -3,9 +3,11 @@
 // (docs/j5/runbooks/macos-packaging.md). The Mac's details live outside the repository, in
 // `$XDG_CONFIG_HOME/j5code/mac-runner.json` or the file `J5_MAC_RUNNER_CONFIG` names.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 
 /** The workflows' `runs-on` label set for the self-hosted Mac. */
 export const RUNNER_LABELS = ["self-hosted", "macOS", "ARM64", "j5-mac"] as const;
@@ -25,8 +27,10 @@ export interface MacRunnerConfig {
   readonly ssh: string;
   /** The runner folder on the Mac; `~/` means the Mac user's home. */
   readonly runnerDir: string;
-  /** A separate, private directory for unsigned VMs. No default or fallback to a host job. */
+  /** A separate, private directory for disposable VMs. No default or fallback to a host job. */
   readonly vmDir?: string;
+  /** Owner-controlled executable that seals signing inputs to the guest's temporary certificate. */
+  readonly vmSigningProvider?: string;
   /** The `owner/name` repository whose jobs the runner takes, and the only one its guard accepts. */
   readonly repo: string;
 }
@@ -64,7 +68,8 @@ export function parseMacRunnerConfig(input: {
   }
   const settings = raw as Record<string, unknown>;
   for (const key of Object.keys(settings)) {
-    if (!["ssh", "runnerDir", "vmDir", "repo"].includes(key)) refuse(`${key} is not a setting`);
+    if (!["ssh", "runnerDir", "vmDir", "vmSigningProvider", "repo"].includes(key))
+      refuse(`${key} is not a setting`);
   }
   const string = (key: string) => {
     const value = settings[key];
@@ -75,6 +80,9 @@ export function parseMacRunnerConfig(input: {
   };
   const ssh = string("ssh") ?? refuse("ssh is required: the SSH destination for the Mac");
   if (ssh.startsWith("-")) refuse("ssh must be a destination, not an option");
+  const vmSigningProvider = string("vmSigningProvider");
+  if (vmSigningProvider && !NodePath.isAbsolute(vmSigningProvider))
+    refuse("vmSigningProvider must be an absolute executable path");
   const vmDir = string("vmDir");
   const runnerDir = string("runnerDir") ?? DEFAULT_RUNNER_DIR;
   for (const [key, dir] of [
@@ -89,7 +97,14 @@ export function parseMacRunnerConfig(input: {
   }
   const repo = string("repo") ?? DEFAULT_REPO;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) refuse("repo must look like owner/name");
-  return { path: input.path, ssh, runnerDir, repo, ...(vmDir ? { vmDir } : {}) };
+  return {
+    path: input.path,
+    ssh,
+    runnerDir,
+    repo,
+    ...(vmDir ? { vmDir } : {}),
+    ...(vmSigningProvider ? { vmSigningProvider } : {}),
+  };
 }
 
 /** The runner folder as a word for the Mac's shell, with `~/` meaning its home. */
@@ -98,7 +113,8 @@ export const remotePath = (path: string) =>
 
 type VMCommand = {
   readonly command: "vm";
-  readonly action: "start" | "stop" | "status";
+  readonly action: "start" | "stop" | "status" | "sign";
+  readonly target?: "desktop" | "cli";
   readonly sha?: string;
 };
 
@@ -110,12 +126,20 @@ export function parseArgs(argv: ReadonlyArray<string>):
     } {
   const [command, ...rest] = argv;
   if (command === "vm") {
-    const [action, sha] = rest;
+    const [action, sha, target] = rest;
+    if (
+      action === "sign" &&
+      rest.length === 3 &&
+      sha &&
+      /^[0-9a-f]{40}$/.test(sha) &&
+      (target === "desktop" || target === "cli")
+    )
+      return { command, action, sha, target };
     if (action === "start" && rest.length === 2 && sha && /^[0-9a-f]{40}$/.test(sha))
       return { command, action, sha };
     if ((action === "stop" || action === "status") && rest.length === 1) return { command, action };
     throw new MacRunnerRefusal(
-      "Usage: node scripts/j5/mac-runner.ts vm start <full j5/main SHA> | vm stop | vm status",
+      "Usage: node scripts/j5/mac-runner.ts vm start <full j5/main SHA> | vm sign <full j5/main SHA> desktop|cli | vm stop | vm status",
     );
   }
   if (command !== "setup" && command !== "start" && command !== "stop" && command !== "status") {
@@ -189,9 +213,23 @@ function gh(args: ReadonlyArray<string>) {
   return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+// Keep the controller responsive to cancellation and never relay provider diagnostics.
+function vmOutput(file: string, args: string[], signal?: AbortSignal, input?: string | Buffer) {
+  return new Promise<Buffer | undefined>((resolve) => {
+    const child = NodeChildProcess.execFile(
+      file,
+      args,
+      { encoding: "buffer", signal, timeout: 60000 },
+      (error, stdout) => resolve(error ? undefined : stdout),
+    );
+    child.stdin?.on("error", () => resolve(undefined));
+    child.stdin?.end(input);
+  });
+}
+
 // A public Actions queue cannot bind a JIT listener to one authorized job. Keep
-// the unsigned VM off that queue and bind its only job to the reviewed main tip.
-function authorizeVM(config: MacRunnerConfig, args: VMCommand) {
+// the VM off that queue and bind its only job to the reviewed main tip.
+async function authorizeVM(config: MacRunnerConfig, args: VMCommand, signal?: AbortSignal) {
   if (
     config.repo !== DEFAULT_REPO ||
     process.env.GITHUB_ACTIONS ||
@@ -203,55 +241,145 @@ function authorizeVM(config: MacRunnerConfig, args: VMCommand) {
   )
     throw new MacRunnerRefusal("VM jobs require a local owner session for " + DEFAULT_REPO + ".");
   const [owner, name] = DEFAULT_REPO.split("/");
-  const result = gh([
-    "api",
-    "--hostname",
-    "github.com",
-    "graphql",
-    "-f",
-    `query=query {
+  const result = await vmOutput(
+    "gh",
+    [
+      "api",
+      "--hostname",
+      "github.com",
+      "graphql",
+      "-f",
+      `query=query {
       viewer { login id }
       repository(owner: "${owner}", name: "${name}") {
         nameWithOwner owner { id }
         ref(qualifiedName: "refs/heads/j5/main") { target { oid } }
       }
     }`,
-    "--jq",
-    ".data | [.viewer.login, .repository.nameWithOwner, (.viewer.id != null and .viewer.id == .repository.owner.id), .repository.ref.target.oid] | @tsv",
-  ]);
-  const [login, repo, ownsRepo, tip] = result.stdout.trim().split("\t");
-  if (!result.ok || login !== owner || repo !== DEFAULT_REPO || ownsRepo !== "true")
+      "--jq",
+      ".data | [.viewer.login, .repository.nameWithOwner, (.viewer.id != null and .viewer.id == .repository.owner.id), .repository.ref.target.oid] | @tsv",
+    ],
+    signal,
+  );
+  const [login, repo, ownsRepo, tip] = result?.toString().trim().split("\t") ?? [];
+  if (login !== owner || repo !== DEFAULT_REPO || ownsRepo !== "true")
     throw new MacRunnerRefusal("Could not authenticate the repository owner on github.com.");
-  if (args.action === "start" && (!args.sha || tip !== args.sha))
+  if ((args.action === "start" || args.action === "sign") && (!args.sha || tip !== args.sha))
     throw new MacRunnerRefusal("The approved commit must be the current j5/main tip.");
+}
+
+async function signingEnvelope(
+  config: MacRunnerConfig,
+  args: VMCommand,
+  certificate: string,
+  signal: AbortSignal,
+) {
+  const provider = config.vmSigningProvider;
+  if (!provider || !args.sha || !args.target)
+    throw new MacRunnerRefusal("Missing VM signing configuration.");
+  let pem;
+  try {
+    const recipient = new NodeCrypto.X509Certificate(Buffer.from(certificate, "base64"));
+    pem = recipient.toString();
+  } catch {
+    throw new MacRunnerRefusal("Invalid guest certificate.");
+  }
+  await authorizeVM(config, args, signal);
+  const envelope = await vmOutput(provider, [args.sha, args.target], signal, pem);
+  if (!envelope?.length || envelope.length > 128 * 1024)
+    throw new MacRunnerRefusal("Failed to obtain a signing envelope.");
+  // OpenSSL ignores trailing bytes. Refuse any other provider output in the same stream.
+  const der = await vmOutput(
+    "openssl",
+    ["cms", "-cmsout", "-inform", "DER", "-outform", "DER"],
+    signal,
+    envelope,
+  );
+  if (!der?.equals(envelope)) throw new MacRunnerRefusal("Expected a single DER signing envelope.");
+  const cms = await vmOutput(
+    "openssl",
+    ["cms", "-cmsout", "-inform", "DER", "-print"],
+    signal,
+    envelope,
+  );
+  // CMS Data is syntactically valid but carries the signing inputs in plaintext.
+  if (
+    !cms ||
+    !/^CMS_ContentInfo:\s+contentType: pkcs7-envelopedData \(1\.2\.840\.113549\.1\.7\.3\)/.test(
+      cms.toString(),
+    )
+  )
+    throw new MacRunnerRefusal("Expected encrypted CMS EnvelopedData from the signing provider.");
+  return envelope.toString("base64");
 }
 
 async function runVM(config: MacRunnerConfig, args: VMCommand) {
   if (!config.vmDir) throw new MacRunnerRefusal("Set vmDir to the private VM directory first.");
-  authorizeVM(config, args);
+  await authorizeVM(config, args);
+  const signing = args.action === "sign";
+  if (signing && !config.vmSigningProvider)
+    throw new MacRunnerRefusal("Set vmSigningProvider in the private VM configuration.");
   const script = NodeFS.readFileSync(new URL("mac-runner-vm.py", import.meta.url));
+  const guest = signing
+    ? NodeFS.readFileSync(new URL("mac-runner-vm-sign.py", import.meta.url))
+    : Buffer.alloc(0);
   // Keep stdin open as a lease. EOF, even after an abrupt controller exit, cancels the job.
-  const command = `/usr/bin/python3 -I -u -c 'import sys; exec(sys.stdin.buffer.read(${script.length}))' ${remotePath(config.vmDir)} ${args.action} ${args.sha ?? ""}`;
+  const command = `/usr/bin/python3 -I -u -c 'import sys; code=sys.stdin.buffer.read(${script.length}); guest=sys.stdin.buffer.read(${guest.length}); exec(code)' ${remotePath(config.vmDir)} ${args.action} ${args.sha ?? ""} ${args.target ?? ""}`;
   const child = NodeChildProcess.spawn(
     "ssh",
-    ["-T", "-a", "-o", "ClearAllForwardings=yes", ...ssh(config, command)],
+    [
+      "-T",
+      "-a",
+      "-o",
+      "ClearAllForwardings=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      ...ssh(config, command),
+    ],
     {
-      stdio: ["pipe", "inherit", "inherit"],
+      stdio: ["pipe", "pipe", "inherit"],
     },
   );
+  const controller = new AbortController();
   const cancel = () => {
+    controller.abort();
     child.stdin.end();
   };
+  const exit = new Promise<boolean>((resolve) => {
+    child.on("error", () => resolve(false));
+    child.on("close", (status) => {
+      controller.abort();
+      resolve(status === 0);
+    });
+  });
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   try {
     child.stdin.on("error", () => child.stdin.destroy());
     child.stdin.write(script);
-    return await new Promise<boolean>((resolve) => {
-      child.on("error", () => resolve(false));
-      child.on("close", (status) => resolve(status === 0));
-    });
+    if (signing) child.stdin.write(guest);
+    let sent = false;
+    for await (const line of NodeReadline.createInterface({ input: child.stdout })) {
+      if (signing && line.startsWith("J5-RECIPIENT ")) {
+        if (sent || child.stdin.writableEnded)
+          throw new MacRunnerRefusal("Unexpected signing request.");
+        const envelope = await signingEnvelope(
+          config,
+          args,
+          line.slice("J5-RECIPIENT ".length),
+          controller.signal,
+        );
+        if (controller.signal.aborted || !child.stdin.writable) return false;
+        child.stdin.write(envelope + "\n");
+        sent = true;
+      } else {
+        console.log(line);
+      }
+    }
+    return (await exit) && (!signing || sent);
   } finally {
+    cancel();
+    await exit;
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }

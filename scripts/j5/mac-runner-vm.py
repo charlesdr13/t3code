@@ -17,11 +17,11 @@ import uuid
 
 # Softnet 0.26.0, the extracted executable. Older versions lack directional rules.
 SOFTNET_SHA256 = "2ea5572268f814317bc3944d1352032f1f4dafe00bfe453eefc64e9dc32627a3"
-BUILD = r"""
+PREPARE = r"""
 set -euo pipefail
 cd "$HOME"
 source ./tools
-export CI=1 GIT_TERMINAL_PROMPT=0 CSC_IDENTITY_AUTO_DISCOVERY=false
+export CI=1 GIT_TERMINAL_PROMPT=0
 test "$(stat -f %Su /dev/console)" = "$(id -un)"
 launchctl print "gui/$(id -u)" >/dev/null
 security find-identity -v -p codesigning | grep -E '^[[:space:]]*0 valid identities found$'
@@ -36,7 +36,10 @@ git fetch -q --depth 1 --no-tags https://github.com/Jacksondr5/j5code.git refs/h
 test "$(git rev-parse FETCH_HEAD)" = "$1"
 git checkout -q --detach FETCH_HEAD
 pnpm install --frozen-lockfile --reporter=append-only
-pnpm exec vp test run scripts/build-desktop-artifact.test.ts scripts/sign-macos.test.ts
+"""
+DESKTOP_TESTS = "pnpm exec vp test run scripts/build-desktop-artifact.test.ts scripts/sign-macos.test.ts\n"
+BUILD = PREPARE + DESKTOP_TESTS + r"""
+export CSC_IDENTITY_AUTO_DISCOVERY=false
 pnpm dist:desktop:dmg:arm64 --output-dir release-j5
 hdiutil verify release-j5/*.dmg >/dev/null
 unzip -tq release-j5/*.zip
@@ -106,15 +109,24 @@ def cleanup(lease):
     print("Removed", name)
 
 
-def build(lease, sha, flags):
+def build(lease, sha, flags, target=None, signer=None):
     name = lease.name
     deadline = time.monotonic() + 3600
 
-    def check(timeout=0):
-        if select.select([sys.stdin], [], [], timeout)[0] or (lease / "cancel").exists():
+    def check(timeout=0, receiver=None):
+        readable = select.select([sys.stdin], [], [], timeout)[0]
+        if (lease / "cancel").exists():
             sys.exit("Controller disconnected or job cancelled.")
         if time.monotonic() >= deadline:
             sys.exit("VM job timed out.")
+        if readable:
+            data = os.read(sys.stdin.fileno(), 16384) if receiver and not receiver.closed else b""
+            if not data:
+                sys.exit("Controller disconnected or job cancelled.")
+            receiver.write(data)
+            receiver.flush()
+            if data.endswith(b"\n"):
+                receiver.close()
 
     check()
     print("Cloning", name)
@@ -139,13 +151,20 @@ def build(lease, sha, flags):
         else:
             sys.exit("Guest GUI session unavailable.")
         check()
-        job = subprocess.Popen(["tart", "exec", name, "/bin/bash", "-c", BUILD, "build", sha],
-                               stdin=subprocess.DEVNULL)
+        if target:
+            # Reserve stdout for the guest's recipient and fixed verification messages.
+            prepare = PREPARE + (DESKTOP_TESTS if target == "desktop" else "")
+            script = '{\n' + prepare + '} >&2\nexec /usr/bin/python3 -I -u -c "$2" "$1" "$3"'
+            job = subprocess.Popen(["tart", "exec", "-i", name, "/bin/bash", "-c", script,
+                                    "sign", sha, signer, target], stdin=subprocess.PIPE)
+        else:
+            job = subprocess.Popen(["tart", "exec", name, "/bin/bash", "-c", BUILD, "build", sha],
+                                   stdin=subprocess.DEVNULL)
         try:
             while job.poll() is None:
-                check(1)
+                check(1, job.stdin if target else None)
             if job.returncode:
-                sys.exit("Unsigned build failed.")
+                sys.exit("Signed build failed." if target else "Unsigned build failed.")
         finally:
             if job.poll() is None:
                 job.kill()
@@ -194,15 +213,20 @@ def main():
             return
         if active or leases:
             sys.exit("VM busy or recovery required. Check vm status and vm stop.")
-        if action != "start" or not re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]):
+        if action not in ("start", "sign") or not re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]):
             sys.exit("Expected a full commit ID.")
+        target = None
+        if action == "sign":
+            if len(sys.argv) != 5 or sys.argv[4] not in ("desktop", "cli") or not guest:
+                sys.exit("Expected a signed desktop or CLI job.")
+            target = sys.argv[4]
         check_storage()
         check_helper()
         flags = network()
         lease = root / ("job-" + uuid.uuid4().hex)
         lease.mkdir()
         try:
-            build(lease, sys.argv[3], flags)
+            build(lease, sys.argv[3], flags, target, guest if target else None)
         finally:
             cleanup(lease)
 
