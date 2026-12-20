@@ -215,3 +215,4 @@ paths:
   - scripts/mobile-e2e/device.ts
   - scripts/mobile-e2e/journey.ts
   - scripts/mobile-showcase.ts
+  - t3.json
