@@ -41,7 +41,6 @@ const launch = () =>
     // A new session alone still belongs to the submitting agent's systemd scope.
     const runtime = process.env.XDG_RUNTIME_DIR;
     const scope =
-      process.platform === "linux" &&
       runtime &&
       NodeFS.existsSync(NodePath.join(runtime, "systemd/private")) &&
       process.env.PATH?.split(NodePath.delimiter).some((dir) =>

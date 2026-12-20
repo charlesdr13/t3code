@@ -131,12 +131,14 @@ const timing = ({ inputs, finishedAt }: Run) => {
   return { wallMs: end - start, preparationMs: submitted - start, scheduledMs: end - submitted };
 };
 
+const versionLabel = (version: string) => (version === "unknown" ? "unverified" : version);
+
 const warnings = ({ dir, inputs }: Run) => {
   const file = NodePath.join(dir, "warnings.log");
   const versions = inputs.plan.jobs.flatMap(({ jobId, harness, baseline }) => {
     const current = inputs.versions[harness];
     if (!baseline || current === baseline.cliVersion) return [];
-    const prior = baseline.cliVersion === "unknown" ? "unverified" : baseline.cliVersion;
+    const prior = versionLabel(baseline.cliVersion);
     return [
       `${jobId} CLI ${prior} → ${current}. A CLI change may explain differences from baseline.`,
     ];
@@ -176,7 +178,7 @@ export const status = (run: Run) => ({
         .filter((task) => task.jobId === settings.jobId)
         .map((task) => task.id),
     }))
-    .toSorted((a, b) => a.jobId.localeCompare(b.jobId)),
+    .toSorted((a, b) => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })),
 });
 
 const tokens = (usage: Usage) =>
@@ -207,7 +209,7 @@ export const save = (run: Run) => {
       `## ${job.jobId} · ${job.harness} · ${job.model} · ${settings.effort}`,
       "",
       `CLI ${run.inputs.versions[job.harness]}` +
-        (settings.baseline ? ` · baseline CLI ${settings.baseline.cliVersion}` : ""),
+        (settings.baseline ? ` · baseline CLI ${versionLabel(settings.baseline.cliVersion)}` : ""),
       "",
       `${job.completed}/${job.cases} cases complete, ${job.passed}/${job.graded} samples passed, ${job.failed} cases failed, ${job.infrastructureErrors} infrastructure errors, ${job.unsupported} unsupported.`,
       "",

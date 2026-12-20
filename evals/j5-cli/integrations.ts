@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalFetch:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
@@ -109,13 +110,9 @@ const warn = (run: Run, message: string) => {
 };
 
 export const integrations = (config: Config) => {
-  type Batch = { events: Set<Event>; regressions: string[] };
+  type Batch = { run: Run; events: Set<Event>; regressions: string[] };
   const pending = new Map<string, Batch>();
-  const deliver = async (
-    run: Run,
-    { events, regressions }: Batch,
-    j5: NonNullable<Config["j5"]>,
-  ) => {
+  const deliver = async ({ run, events, regressions }: Batch, j5: NonNullable<Config["j5"]>) => {
     const info = status(run);
     const summary = info.jobs
       .map(
@@ -143,7 +140,7 @@ export const integrations = (config: Config) => {
       JSON.stringify({
         to: run.inputs.notifyTo,
         message,
-        clientRequestId: "eval-" + digest(message),
+        clientRequestId: "eval-" + NodeCrypto.randomUUID(),
       }),
     );
   };
@@ -156,15 +153,16 @@ export const integrations = (config: Config) => {
     }
     if (!notifyTo || !config.j5) return;
     const prior = pending.get(runId);
-    const batch = prior ?? { events: new Set<Event>(), regressions: [] as string[] };
+    const batch: Batch = prior ?? { run, events: new Set<Event>(), regressions: [] };
+    batch.run = run;
     batch.events.add(event);
     if (detail) batch.regressions.push(detail);
     if (prior) return;
     const j5 = config.j5;
     setTimeout(() => {
       pending.delete(runId);
-      void deliver(run, batch, j5).catch(() =>
-        warn(run, "J5 notification failed. Use evals status " + runId),
+      void deliver(batch, j5).catch(() =>
+        warn(batch.run, "J5 notification failed. Use evals status " + runId),
       );
     }, 500);
     pending.set(runId, batch);

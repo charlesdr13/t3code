@@ -52,7 +52,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
   const here = NodePath.join(source, "evals/j5-cli");
   const network = "j5-eval-" + runId;
   const proxy = network + "-egress";
-  const slots = new Map<number, { name: string; codex: boolean }>();
+  const slots = new Map<number, { name: string; codex: boolean; failed?: boolean }>();
   let closed = false;
   let networkCreated = false,
     proxyCreated = false;
@@ -80,10 +80,14 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
     await docker("network", "connect", network, proxy);
   };
   let ready: Promise<void> | undefined;
-  const spawning = new Set<Promise<string>>();
+  const changing = new Set<Promise<unknown>>();
+  const track = <T>(change: Promise<T>) => {
+    changing.add(change);
+    return change.finally(() => changing.delete(change));
+  };
   const start = async (slot: number, codex: boolean) => {
     const prior = slots.get(slot);
-    if (prior?.codex === codex) return prior.name;
+    if (prior?.codex === codex && !prior.failed) return prior.name;
     if (prior) {
       await docker("rm", "-f", prior.name);
       slots.delete(slot);
@@ -119,9 +123,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
     async execute(slot, task) {
       await (ready ??= up());
       if (closed) throw new Error("Cancelled");
-      const pending = start(slot, task.harness === "codex");
-      spawning.add(pending);
-      const name = await pending.finally(() => spawning.delete(pending));
+      const name = await track(start(slot, task.harness === "codex"));
       if (closed) throw new Error("Cancelled");
       const token = NodeFS.readFileSync(tokenFile, "utf8").trim();
       if (!token) throw new Error("Empty Claude token file.");
@@ -149,8 +151,13 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
         return result;
       } catch (cause) {
         if (!closed) {
-          await docker("rm", "-f", name);
-          slots.delete(slot);
+          slots.get(slot)!.failed = true;
+          await track(
+            docker("rm", "-f", name).then(
+              () => slots.delete(slot),
+              () => false, // Leave the failed worker for start or close to remove.
+            ),
+          );
         }
         const detail = JSON.parse(
           sanitize(cause instanceof Error ? cause.message : String(cause), [token]),
@@ -161,7 +168,7 @@ export const dockerPool = (run: Run, tokenFile: string): Pool => {
     },
     async close() {
       closed = true;
-      await Promise.allSettled([ready, ...spawning]);
+      await Promise.allSettled([ready, ...changing]);
       const names = [...slots.values()].map((s) => s.name);
       if (proxyCreated) names.push(proxy);
       if (names.length) await docker("rm", "-f", ...names);

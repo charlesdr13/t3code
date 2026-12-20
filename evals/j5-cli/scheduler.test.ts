@@ -8,6 +8,8 @@ import * as NodeNet from "node:net";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import { dockerPool } from "./docker.ts";
 import { createScheduler, type Event, type Pool } from "./scheduler.ts";
 import { exportRun, integrations } from "./integrations.ts";
 import { readRows, restore, status, type Inputs, type Run } from "./records.ts";
@@ -160,7 +162,7 @@ it("separates repeated outages from grades and stops all jobs on a confirmed reg
 
 it("coalesces notifications and replays stable redacted records from disk to a local receiver", async () => {
   using f = fixture();
-  const received = Promise.withResolvers<string>();
+  let received = Promise.withResolvers<string>();
   const batches: string[][] = [];
   const server = NodeHttp.createServer((req, res) => {
     let data = "";
@@ -192,6 +194,7 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   f.inputs.plan.jobs[1]!.baseline = { ...prior, cliVersion: "unknown" };
   const cases = f.inputs.plan.jobs[0]!.cases;
   for (let i = 1; i <= 24; i++) cases.push({ ...cases[0]!, id: "late-" + i });
+  const notify = integrations({ j5: { origin: url, tokenFile: passwordFile } });
   const runner = f.harness(
     async () => ({
       ...pass,
@@ -199,7 +202,7 @@ it("coalesces notifications and replays stable redacted records from disk to a l
       run: { text: "Bearer invented-token", password: "hidden-value" },
       shell: [{ output: "fixture-password" }],
     }),
-    integrations({ j5: { origin: url, tokenFile: passwordFile } }),
+    notify,
   );
   const receipt = runner.submit(f.inputs);
   const warning = "codex CLI prior-cli → fixture";
@@ -236,6 +239,67 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   assert.include(message, "claude/check");
   assert.include(message, "codex/check baseline 2/2, observed 0/2");
   assert.include(message, "codex/late-24 baseline 2/2, observed 0/2");
+
+  const deliverAgain = async () => {
+    received = Promise.withResolvers<string>();
+    notify({ ...run, state: "paused" }, "paused");
+    notify({ ...run, state: "cancelled" }, "final");
+    return JSON.parse(await received.promise);
+  };
+  const latest = await deliverAgain();
+  assert.include(latest.message, "paused, final · cancelled");
+  assert.notEqual((await deliverAgain()).clientRequestId, latest.clientRequestId);
+});
+
+it("waits for failed worker removal before cancelling its network", async () => {
+  using f = fixture();
+  const gate = NodePath.join(f.root, "gate");
+  const log = NodePath.join(f.root, "removed");
+  const tokenFile = NodePath.join(f.root, "token");
+  NodeFS.writeFileSync(tokenFile, "fixture");
+  NodeFS.writeFileSync(
+    NodePath.join(f.root, "docker"),
+    `#!${process.execPath}
+const fs=require("node:fs");
+const path=require("node:path");
+const args=process.argv.slice(2);
+if(args[0]==="exec") process.exitCode=1;
+if(args[0]==="rm"||args[1]==="rm"){
+  fs.appendFileSync(path.join(__dirname,"removed"),args.join(" ")+"\\n");
+  if(args[0]==="rm"&&args.length===3&&args[2].endsWith("-1")){
+    require("node:net").connect(path.join(__dirname,"gate")).resume();
+  }
+}
+`,
+    { mode: 0o700 },
+  );
+  await using server = NodeNet.createServer();
+  await new Promise<void>((resolve) => server.listen(gate, resolve));
+  const removing = NodeEvents.EventEmitter.once(server, "connection");
+  const drained = Promise.withResolvers<Run>();
+  f.inputs.plan.jobs.splice(1);
+  const runner = createScheduler(
+    f.root,
+    capacity,
+    (run) => dockerPool(run, tokenFile),
+    (run) => drained.resolve(run),
+  );
+  vi.stubEnv("PATH", f.root);
+  try {
+    runner.submit(f.inputs);
+    const [socket] = await removing;
+    runner.handle("cancel", f.runId);
+    socket.end();
+    assert.equal((await drained.promise).state, "cancelled");
+    const network = "j5-eval-" + f.runId;
+    assert.deepStrictEqual(NodeFS.readFileSync(log, "utf8").trim().split("\n"), [
+      "rm -f " + network + "-1",
+      "rm -f " + network + "-egress",
+      "network rm " + network,
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("serializes simultaneous first submissions and finishes both after clients disconnect", async () => {
