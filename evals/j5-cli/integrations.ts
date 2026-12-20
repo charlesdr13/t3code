@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalFetch:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
@@ -81,7 +81,8 @@ export const exportRun = async (run: Run, config: NonNullable<Config["clickHouse
       revision,
       payload: sanitize(value, [password]),
     });
-  let batch = [encode("manifest", { manifest, status: status(run) })];
+  const { dir: _dir, ...progress } = status(run);
+  let batch = [encode("manifest", { manifest, status: progress })];
   let total = 0;
   const flush = async () => {
     if (!batch.length) return;
@@ -108,27 +109,26 @@ const warn = (run: Run, message: string) => {
 };
 
 export const integrations = (config: Config) => {
-  const pending = new Map<string, Set<Event>>();
-  const deliver = async (run: Run, events: Set<Event>, j5: NonNullable<Config["j5"]>) => {
+  type Batch = { events: Set<Event>; regressions: string[] };
+  const pending = new Map<string, Batch>();
+  const deliver = async (
+    run: Run,
+    { events, regressions }: Batch,
+    j5: NonNullable<Config["j5"]>,
+  ) => {
     const info = status(run);
     const summary = info.jobs
       .map(
         (job) =>
-          job.jobId +
-          " " +
-          job.completed +
-          "/" +
-          job.cases +
-          " complete, " +
-          job.failed +
-          " failed, " +
-          job.infrastructureErrors +
-          " infra",
+          `${job.jobId} ${job.sampled}/${job.cases} sampled, ${job.firstMisses.length} first misses, ${job.preliminaryMisses.length} pending confirmation, ${job.completed} complete, ${job.failed} failed, ${job.regressions.length} regressions, ${job.infrastructureErrors} infra`,
       )
       .join(", ");
-    const ids = failures(run).map((item) => item.jobId + "/" + item.id);
+    const ids = failures(run)
+      .toSorted((a, b) => Number(b.regression) - Number(a.regression))
+      .map((item) => item.jobId + "/" + item.id);
     const message = [
       "Eval " + info.runId + " · " + [...events].join(", ") + " · " + info.state,
+      ...regressions,
       summary,
       info.workers + "/" + info.capacity.host + " workers",
       info.reason,
@@ -146,7 +146,7 @@ export const integrations = (config: Config) => {
       }),
     );
   };
-  return (run: Run, event: Event) => {
+  return (run: Run, event: Event, detail?: string) => {
     const { runId, notifyTo } = run.inputs;
     if ((event === "paused" || event === "final") && config.clickHouse) {
       void exportRun(run, config.clickHouse).catch(() =>
@@ -155,16 +155,17 @@ export const integrations = (config: Config) => {
     }
     if (!notifyTo || !config.j5) return;
     const prior = pending.get(runId);
-    const events = prior ?? new Set<Event>();
-    events.add(event);
+    const batch = prior ?? { events: new Set<Event>(), regressions: [] as string[] };
+    batch.events.add(event);
+    if (detail) batch.regressions.push(detail);
     if (prior) return;
     const j5 = config.j5;
     setTimeout(() => {
       pending.delete(runId);
-      void deliver(run, events, j5).catch(() =>
+      void deliver(run, batch, j5).catch(() =>
         warn(run, "J5 notification failed. Use evals status " + runId),
       );
     }, 500);
-    pending.set(runId, events);
+    pending.set(runId, batch);
   };
 };

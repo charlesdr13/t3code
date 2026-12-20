@@ -58,18 +58,21 @@ const fixture = () => {
         maxSamples: 3,
         samples: null,
         baseline: null,
-        cases: [{ id: "check", kind: "guard", maxTurns: 2, baseline: 1 }],
+        cases: [{ id: "check", kind: "guard", maxTurns: 2, baseline: { passed: 2, graded: 2 } }],
       })),
     },
   };
-  const harness = (execute: Pool["execute"], onEvent?: (run: Run, event: Event) => void) => {
+  const harness = (
+    execute: Pool["execute"],
+    onEvent?: (run: Run, event: Event, detail?: string) => void,
+  ) => {
     const drained = Promise.withResolvers<Run>();
     const scheduler = createScheduler(
       root,
       capacity,
       () => ({ execute, close: async () => {} }),
-      (run, event) => {
-        onEvent?.(run, event);
+      (run, event, detail) => {
+        onEvent?.(run, event, detail);
         if (event === "paused" || event === "final") drained.resolve(run);
       },
     );
@@ -88,12 +91,38 @@ const pass = { pass: true, durationMs: 2 };
 it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {
   using f = fixture();
   const gate = Promise.withResolvers<typeof pass>();
-  const first = f.harness(async () => gate.promise);
+  const first = f.harness(async (_, task) => ({
+    ...(await gate.promise),
+    pass: task.harness === "claude",
+  }));
   assert.equal(first.submit(f.inputs).workers, 2);
   first.handle("pause", f.runId);
   gate.resolve(pass);
   const paused = await first.drained;
   assert.equal(paused.state, "paused");
+  const progress = status(paused).jobs;
+  assert.deepStrictEqual(
+    progress.map((j) => [j.sampled, j.completed, j.failed, j.preliminaryMisses]),
+    [
+      [1, 0, 0, []],
+      [1, 0, 0, ["check"]],
+    ],
+  );
+  assert.deepStrictEqual(first.handle("failures", f.runId), [
+    {
+      jobId: "codex",
+      id: "check",
+      graded: 1,
+      passed: 0,
+      preliminary: true,
+      firstMiss: true,
+      baseline: { passed: 2, graded: 2 },
+      failed: false,
+      regression: false,
+      infrastructureErrors: 0,
+      unsupported: false,
+    },
+  ]);
   assert.equal(readRows(f.dir).length, 2);
   const next = Promise.withResolvers<typeof pass>();
   const second = f.harness(async () => next.promise);
@@ -115,6 +144,29 @@ it("separates repeated outages from grades and stops all jobs on a confirmed reg
   down.submit(f.inputs);
   const paused = await down.drained;
   assert.equal(paused.state, "paused");
+  const progress = status(paused).jobs;
+  assert.deepStrictEqual(
+    progress.map((j) => [j.sampled, j.completed, j.failed, j.preliminaryMisses]),
+    [
+      [1, 0, 0, []],
+      [1, 0, 0, ["check"]],
+    ],
+  );
+  assert.deepStrictEqual(first.handle("failures", f.runId), [
+    {
+      jobId: "codex",
+      id: "check",
+      graded: 1,
+      passed: 0,
+      preliminary: true,
+      firstMiss: true,
+      baseline: { passed: 2, graded: 2 },
+      failed: false,
+      regression: false,
+      infrastructureErrors: 0,
+      unsupported: false,
+    },
+  ]);
   assert.isTrue(status(paused).jobs.every((j) => !j.graded && !j.failed));
   const resumed = f.harness(async (_, task) => ({ ...pass, pass: task.harness === "claude" }));
   resumed.handle("resume", f.runId);
@@ -151,6 +203,8 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   const passwordFile = NodePath.join(f.root, "token");
   NodeFS.writeFileSync(passwordFile, "fixture-password");
   f.inputs.notifyTo = "agent:example";
+  const cases = f.inputs.plan.jobs[0]!.cases;
+  for (let i = 1; i <= 24; i++) cases.push({ ...cases[0]!, id: "late-" + i });
   const runner = f.harness(
     async () => ({
       ...pass,
@@ -164,9 +218,14 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   await runner.drained;
   const run = restore(f.dir);
   for (let i = 0; i < 2; i++) await exportRun(run, { url, user: "test", passwordFile });
-  assert.lengthOf(batches, 2);
-  const ids = batches.map((batch) => batch.map((row) => JSON.parse(row).id));
-  assert.equal(new Set(ids[0]).size, 5);
+  assert.deepStrictEqual(
+    batches.map((batch) => batch.length),
+    [50, 3, 50, 3],
+  );
+  const ids = [batches.slice(0, 2), batches.slice(2)].map((pair) =>
+    pair.flat().map((row) => JSON.parse(row).id),
+  );
+  assert.equal(new Set(ids[0]).size, 53);
   assert.deepStrictEqual(ids[0], ids[1]);
   assert.notMatch(JSON.stringify(batches), /fixture-password|hidden-value|invented-token/);
   const message = JSON.parse(await received.promise).message;
@@ -174,7 +233,8 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   assert.include(message, "regression");
   assert.include(message, "final");
   assert.include(message, "claude/check");
-  assert.include(message, "codex/check");
+  assert.include(message, "codex/check baseline 2/2, observed 0/2");
+  assert.include(message, "codex/late-24 baseline 2/2, observed 0/2");
 });
 
 it("serializes simultaneous first submissions and finishes both after clients disconnect", async () => {
@@ -202,7 +262,7 @@ esac
     });
   const children = [start(), start()];
   const submit = async (child: NodeChildProcess.ChildProcess) => {
-    const [reply] = await NodeEvents.once(child, "message");
+    const [reply] = await NodeEvents.EventEmitter.once(child, "message");
     assert.deepStrictEqual(reply, { ready: true });
     child.disconnect();
     const runId = NodeCrypto.randomUUID();
@@ -218,7 +278,7 @@ esac
     });
     try {
       const client = NodeNet.connect(NodePath.join(root, "scheduler.sock"));
-      await NodeEvents.once(client, "connect");
+      await NodeEvents.EventEmitter.once(client, "connect");
       client.end(
         JSON.stringify({
           protocol: 1,
@@ -241,7 +301,7 @@ esac
     await Promise.all(
       children.map(async (child) => {
         if (child.exitCode !== null || child.signalCode !== null) return;
-        const exit = NodeEvents.once(child, "exit");
+        const exit = NodeEvents.EventEmitter.once(child, "exit");
         child.kill();
         await exit;
       }),

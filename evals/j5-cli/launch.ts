@@ -28,12 +28,11 @@ const daemon = async () => {
   };
   if (Object.values(budget).some((n) => !Number.isSafeInteger(n) || n < 1))
     throw new Error("Capacity limits must be positive integers.");
-  let tokenFile: string | undefined;
   const marker = NodePath.join(root, "running");
   const scheduler = createScheduler(
     root,
     budget,
-    (run) => {
+    (run, tokenFile) => {
       if (!tokenFile || !NodeFS.readFileSync(tokenFile, "utf8").trim())
         throw new Error("Set CLAUDE_TOKEN_FILE for the shell simulator.");
       NodeFS.writeFileSync(marker, "");
@@ -42,16 +41,28 @@ const daemon = async () => {
     (run, event) => {
       publish(run, event);
       if (event === "final")
-        void NodeFS.promises.rm(NodePath.join(run.dir, "source"), { recursive: true, force: true });
+        void NodeFS.promises
+          .rm(NodePath.join(run.dir, "source"), { recursive: true, force: true })
+          .catch(() =>
+            NodeFS.appendFileSync(
+              NodePath.join(run.dir, "warnings.log"),
+              "Could not remove temporary source checkout.\n",
+            ),
+          );
       if (!scheduler.busy()) NodeFS.rmSync(marker, { force: true });
     },
   );
   await serve(
     (message) => {
-      tokenFile = message.tokenFile;
       if (message.command === "submit")
-        return scheduler.submit({ ...message.inputs, capacity: budget });
-      return scheduler.handle(message.command, message.id, message.jobId, message.caseId);
+        return scheduler.submit({ ...message.inputs, capacity: budget }, message.tokenFile);
+      return scheduler.handle(
+        message.command,
+        message.id,
+        message.jobId,
+        message.caseId,
+        message.tokenFile,
+      );
     },
     scheduler.busy,
     async () => {

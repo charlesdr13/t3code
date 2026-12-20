@@ -3,7 +3,16 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { Manifest } from "./manifest.ts";
 import type { prepare } from "./source.ts";
-import { done, failed, queue, regression, type Capacity, type Row, type Task } from "./schedule.ts";
+import {
+  done,
+  failed,
+  preliminary,
+  queue,
+  regression,
+  type Capacity,
+  type Row,
+  type Task,
+} from "./schedule.ts";
 import { emptyUsage, type Usage } from "./usage.ts";
 
 export type Inputs = ReturnType<typeof prepare> & {
@@ -98,12 +107,15 @@ export const append = (run: Run, row: Row) => {
 export const failures = (run: Run) =>
   run.jobs.flatMap(({ settings, cells }) =>
     cells
-      .filter((c) => failed(c) || c.errors || c.unsupported)
+      .filter((c) => preliminary(c) || failed(c) || c.errors || c.unsupported)
       .map((c) => ({
         jobId: settings.jobId,
         id: c.item.id,
         graded: c.graded,
         passed: c.passed,
+        preliminary: preliminary(c),
+        firstMiss: c.firstMiss,
+        baseline: c.item.baseline,
         failed: failed(c),
         regression: regression(c),
         infrastructureErrors: c.errors,
@@ -130,6 +142,9 @@ export const status = (run: Run) => ({
       model: settings.model,
       harness: settings.harness,
       cases: cells.length,
+      sampled: cells.filter((c) => c.graded > 0).length,
+      firstMisses: cells.filter((c) => c.firstMiss).map((c) => c.item.id),
+      preliminaryMisses: cells.filter(preliminary).map((c) => c.item.id),
       completed: cells.filter(done).length,
       graded: cells.reduce((n, c) => n + c.graded, 0),
       passed: cells.reduce((n, c) => n + c.passed, 0),
@@ -145,14 +160,7 @@ export const status = (run: Run) => ({
 });
 
 const tokens = (usage: Usage) =>
-  usage.inputTokens +
-  " input, " +
-  usage.cachedInputTokens +
-  " cached, " +
-  usage.outputTokens +
-  " output, $" +
-  usage.apiCostUsd.toFixed(2) +
-  " reported API equivalent";
+  `${usage.inputTokens} input, ${usage.cachedInputTokens} cached, ${usage.outputTokens} output, $${usage.apiCostUsd.toFixed(2)} reported API equivalent`;
 
 export const save = (run: Run) => {
   const info = status(run);
@@ -175,22 +183,12 @@ export const save = (run: Run) => {
     const { cells, settings } = run.jobs.find((j) => j.settings.jobId === job.jobId)!;
     lines.push(
       "",
-      "## " + job.jobId + " · " + job.harness + " · " + job.model + " · " + settings.effort,
+      `## ${job.jobId} · ${job.harness} · ${job.model} · ${settings.effort}`,
       "",
-      job.completed +
-        "/" +
-        job.cases +
-        " cases complete, " +
-        job.passed +
-        "/" +
-        job.graded +
-        " samples passed, " +
-        job.failed +
-        " cases failed, " +
-        job.infrastructureErrors +
-        " infrastructure errors, " +
-        job.unsupported +
-        " unsupported.",
+      `CLI ${run.inputs.versions[job.harness]}` +
+        (settings.baseline ? ` · baseline CLI ${settings.baseline.cliVersion}` : ""),
+      "",
+      `${job.completed}/${job.cases} cases complete, ${job.passed}/${job.graded} samples passed, ${job.failed} cases failed, ${job.infrastructureErrors} infrastructure errors, ${job.unsupported} unsupported.`,
       "",
       "| Case | Kind | Passed / graded | Baseline | Outcome |",
       "| --- | --- | --- | --- | --- |",
@@ -199,7 +197,9 @@ export const save = (run: Run) => {
       const outcome = c.unsupported
         ? "unsupported"
         : !done(c)
-          ? "pending"
+          ? preliminary(c)
+            ? "preliminary miss"
+            : "pending"
           : regression(c)
             ? "regression"
             : failed(c)
@@ -211,7 +211,7 @@ export const save = (run: Run) => {
             c.item.id,
             c.item.kind,
             c.passed + "/" + c.graded,
-            c.item.baseline === null ? "—" : Math.round(c.item.baseline * 100) + "%",
+            c.item.baseline === null ? "—" : c.item.baseline.passed + "/" + c.item.baseline.graded,
             outcome,
           ].join(" | ") +
           " |",

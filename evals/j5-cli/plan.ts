@@ -50,12 +50,12 @@ const comparison = (job: Job, model: string) => {
   ) {
     throw new Error("Baseline must contain results for the same harness, catalog and model.");
   }
-  const rates = new Map<string, number>();
+  const rates = new Map<string, { passed: number; graded: number }>();
   for (const [id, members] of Map.groupBy(
     rows.filter((row) => row.error === undefined),
     (row) => row.id,
   )) {
-    rates.set(id, members.filter((row) => row.pass).length / members.length);
+    rates.set(id, { passed: members.filter((row) => row.pass).length, graded: members.length });
   }
   return {
     rates,

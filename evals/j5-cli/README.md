@@ -54,7 +54,7 @@ evals cancel "$run"
 
 Use the receipt's run ID for `$run`. Commands return JSON. Pause lets current samples finish. Cancel stops workers and keeps completed results. Repeated infrastructure errors pause the run and count separately from grades. Fix the cause, then resume with the provider login available. After interruption, explicit resume rebuilds pending samples from the saved plan and results at the same SHA. Leave the active checkout and Docker image in place.
 
-Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved plan in `manifest.json`, streaming attempts in `results.jsonl`, status and a combined `summary.md`. The summary reports elapsed time, grades and usage. API prices measure load on a subscription. Treat traces as private. Results stay on disk until you remove them.
+Each private `~/.j5-evals/<run-id>/` directory holds the request and resolved plan in `manifest.json`, streaming attempts in `results.jsonl`, status and a combined `summary.md`. Status separates cases sampled, first misses, pending confirmations and final failures. The summary reports elapsed time, grades and usage. Each attempt records harness time in `durationMs` and dispatch through worker completion in `dispatchMs`. The latter includes setup and process startup. Use elapsed run time for throughput because samples overlap. API prices measure load on a subscription. Treat traces as private. Results stay on disk until you remove them.
 
 ## Local capacity and optional services
 
@@ -78,6 +78,39 @@ Neither ClickHouse nor J5 is required. The scheduler reads optional `~/.j5-evals
 
 - ClickHouse receives batched records at pause and completion. Grant table creation and insert access for `j5_cli_evals`. Use `SELECT * FROM j5_cli_evals FINAL` to collapse duplicate exports by stable ID. Replay from disk with `evals export "$run"`. There is no automatic expiry. Historical queries require ClickHouse.
 - For notifications, [register a machine sender](../../docs/j5/runbooks/machine-senders.md) named `evals` with only `a2a:send`. Set `EVAL_NOTIFY_TO` to the submitting builder's participant ID. Related first-pass, regression, pause and final events can arrive together. Check status for warnings if delivery or export fails. CLI controls remain authoritative.
+
+### Query history
+
+Use a separate ClickHouse account with only `SELECT` on `j5_cli_evals`. The runner keeps writer credentials on the exporting host. In a read-only SQL client, look up a case across runs, including retries.
+
+```sql
+SELECT run_id, JSONExtractString(payload, 'startedAt') AS started,
+       JSONExtractString(payload, 'jobId') AS job,
+       JSONExtractString(payload, 'model') AS model,
+       JSONExtractUInt(payload, 'sample') AS sample,
+       JSONExtractUInt(payload, 'attempt') AS attempt,
+       JSONExtractBool(payload, 'pass') AS passed,
+       JSONExtractString(payload, 'error') AS error
+FROM j5_cli_evals FINAL
+WHERE JSONExtractString(payload, 'id') = 'crew-member-stuck'
+ORDER BY started DESC
+```
+
+Compare graded samples by revision and model for that case. Exclude infrastructure and unsupported rows from the pass rate.
+
+```sql
+SELECT JSONExtractString(payload, 'commit') AS sha,
+       JSONExtractString(payload, 'model') AS model,
+       JSONExtractString(payload, 'cliVersion') AS cli,
+       count() AS graded, avg(JSONExtractBool(payload, 'pass')) AS pass_rate,
+       avg(JSONExtractUInt(payload, 'dispatchMs')) AS mean_dispatch_ms
+FROM j5_cli_evals FINAL
+WHERE JSONExtractString(payload, 'id') = 'crew-member-stuck'
+  AND NOT JSONHas(payload, 'error')
+  AND NOT JSONExtractBool(payload, 'unsupported')
+GROUP BY sha, model, cli
+ORDER BY sha, model, cli
+```
 
 ## How it works
 

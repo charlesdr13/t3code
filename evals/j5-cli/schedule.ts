@@ -24,6 +24,7 @@ export type Task = Omit<ResolvedJob, "cases" | "baseline"> &
 export type Cell = {
   item: Case;
   busy: boolean;
+  firstMiss: boolean;
   graded: number;
   passed: number;
   errors: number;
@@ -35,7 +36,10 @@ export type Cell = {
 
 export const done = (c: Cell) => c.unsupported || c.graded >= c.target;
 export const failed = (c: Cell) => done(c) && !c.unsupported && c.passed * 2 <= c.graded;
-export const regression = (c: Cell) => c.item.baseline === 1 && failed(c);
+export const preliminary = (c: Cell) => !done(c) && c.graded > c.passed;
+const perfect = ({ item: { baseline } }: Cell) =>
+  baseline !== null && baseline.passed === baseline.graded;
+export const regression = (c: Cell) => perfect(c) && failed(c);
 
 export const record = (c: Cell, row: Result) => {
   c.busy = false;
@@ -43,6 +47,7 @@ export const record = (c: Cell, row: Result) => {
   if (row.unsupported) c.unsupported = true;
   else if (row.error !== undefined) c.errors++;
   else {
+    if (!c.graded) c.firstMiss = !row.pass;
     c.graded++;
     if (row.pass) c.passed++;
     if (c.adaptive && c.graded === 2 && c.passed === 1) c.target = 3;
@@ -55,6 +60,7 @@ export const queue = (plan: Pick<Plan, "jobs">, rows: readonly Row[] = []) => {
     cells: cases.map((item): Cell => ({
       item,
       busy: false,
+      firstMiss: false,
       graded: 0,
       passed: 0,
       errors: 0,
@@ -81,7 +87,7 @@ export const complete = (jobs: Jobs) => jobs.every((j) => j.cells.every(done));
 
 const priority = (c: Cell) => {
   if (c.graded > c.passed && c.graded <= 2) return 0;
-  if (!c.graded) return c.item.baseline === 1 ? 1 : 2;
+  if (!c.graded) return perfect(c) ? 1 : 2;
   return 3 + c.graded;
 };
 

@@ -33,8 +33,8 @@ export type Command = "status" | "failures" | "case" | "pause" | "resume" | "can
 export const createScheduler = (
   root: string,
   budget: Capacity,
-  workers: (run: Run) => Pool,
-  notify: (run: Run, event: Event) => void,
+  workers: (run: Run, tokenFile?: string) => Pool,
+  notify: (run: Run, event: Event, detail?: string) => void,
 ) => {
   const runs: Active[] = [];
   const directory = (id: string) => {
@@ -50,6 +50,7 @@ export const createScheduler = (
       run.reason = "Worker cleanup failed. Inspect Docker before resuming.";
       run.state = "pausing";
     }
+    run.active.clear();
     runs.splice(runs.indexOf(run), 1);
     run.state =
       run.state === "pausing"
@@ -101,6 +102,8 @@ export const createScheduler = (
       kind,
       startedAt,
       slot,
+      commit: run.inputs.provenance.commit,
+      dispatchMs: Date.now() - Date.parse(startedAt),
       cliVersion: run.inputs.versions[harness],
       runId: run.inputs.runId,
     };
@@ -115,7 +118,12 @@ export const createScheduler = (
         run.state = "stopping";
         run.reason = "Confirmed regression in " + jobId + " / " + id;
       }
-      notify(run, "regression");
+      const baseline = cell.item.baseline!;
+      notify(
+        run,
+        "regression",
+        `${jobId}/${id} baseline ${baseline.passed}/${baseline.graded}, observed ${cell.passed}/${cell.graded}`,
+      );
     } else if (
       run.state === "running" &&
       result.error &&
@@ -135,10 +143,10 @@ export const createScheduler = (
       void execute(next);
     }
   }
-  const start = (run: Run) => {
+  const start = (run: Run, tokenFile?: string) => {
     const current: Active = {
       ...run,
-      pool: workers(run),
+      pool: workers(run, tokenFile),
       state: "running",
       reason: null,
       recent: [],
@@ -154,7 +162,7 @@ export const createScheduler = (
   };
   return {
     busy: () => runs.length > 0,
-    submit: (inputs: Inputs) => {
+    submit: (inputs: Inputs, tokenFile?: string) => {
       const dir = directory(inputs.runId);
       if (inputs.plan.protocol !== 1) throw new Error("Incompatible worker protocol");
       NodeFS.writeFileSync(NodePath.join(dir, "results.jsonl"), "", { flag: "wx" });
@@ -163,9 +171,9 @@ export const createScheduler = (
         NodePath.join(dir, "status.json"),
         JSON.stringify({ state: "interrupted", reason: null, finishedAt: null }),
       );
-      return start(restore(dir));
+      return start(restore(dir), tokenFile);
     },
-    handle: (command: Command, id: string, jobId?: string, caseId?: string) => {
+    handle: (command: Command, id: string, jobId?: string, caseId?: string, tokenFile?: string) => {
       const active = runs.find((r) => r.inputs.runId === id);
       const run = active ?? restore(directory(id));
       if (!active && ["running", "pausing", "stopping", "cancelling"].includes(run.state)) {
@@ -177,6 +185,10 @@ export const createScheduler = (
               : run.state === "stopping"
                 ? "stopped"
                 : "interrupted";
+        if (run.state === "cancelled" || run.state === "stopped") {
+          run.finishedAt = new Date().toISOString();
+          notify(run, "final");
+        }
         save(run);
       }
       if (command === "status") return status(run);
@@ -205,7 +217,7 @@ export const createScheduler = (
         save(active);
         settle(active);
       } else if (command === "resume" && !active && ["paused", "interrupted"].includes(run.state)) {
-        return start(run);
+        return start(run, tokenFile);
       } else throw new Error("Cannot " + command + " a " + run.state + " run");
       return status(run);
     },

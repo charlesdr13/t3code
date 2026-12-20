@@ -78,7 +78,7 @@ it("shares host and simulator slots across builders, then rotates eligible jobs"
 
 it("rebuilds a baseline miss and its retry from disk, then confirms a split before ordinary repeats", () => {
   const adaptive = { ...job("one", "codex", 3), samples: null };
-  adaptive.cases[1]!.baseline = 1;
+  adaptive.cases[1]!.baseline = { passed: 2, graded: 2 };
   const plan = { jobs: [adaptive], protocol: 1, stopOnRegression: false };
   const rows: Row[] = [];
   const attempt = (pass: boolean, error?: string) => {
