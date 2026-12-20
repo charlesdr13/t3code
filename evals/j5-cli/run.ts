@@ -21,7 +21,14 @@ import type { PlaybookTrace } from "./playbook-grading.ts";
 import { runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
 import { emptyUsage, shellUsage, type Usage } from "./usage.ts";
-import { type Harness, isTier, resolveTier, TIERS } from "./modelTier.ts";
+import {
+  type Harness,
+  isTier,
+  loadModelManifest,
+  manifestModelsForHarness,
+  resolveTier,
+  TIERS,
+} from "./modelTier.ts";
 import { type McpSample, startMcpServer } from "./mcp.ts";
 import {
   CWD,
@@ -65,12 +72,14 @@ const tierFlag = (flag: "tier" | "list-tier") => {
   if (tier !== undefined && !isTier(tier)) throw new Error(`--${flag} is ${TIERS.join(" or ")}.`);
   return tier;
 };
+const { manifest, source: manifestSource } = await loadModelManifest();
 // Prints one `<harness> <model>` line per model, for --harness or both, and runs nothing.
 const listTier = tierFlag("list-tier");
 if (listTier !== undefined) {
+  console.error(`Model manifest: ${manifestSource}`);
   const harnesses = values.harness === undefined ? (["claude", "codex"] as const) : [harness];
   for (const each of harnesses) {
-    for (const slug of resolveTier(listTier, each)) console.log(`${each} ${slug}`);
+    for (const slug of resolveTier(listTier, each, manifest)) console.log(`${each} ${slug}`);
   }
   process.exit(0);
 }
@@ -81,7 +90,15 @@ if (tier === "matrix") {
     "A run uses one model. Run once per line of --list-tier matrix, each with its own --out.",
   );
 }
-const model = values.model ?? resolveTier("floor", harness)[0]!;
+if (
+  values.model !== undefined &&
+  !manifestModelsForHarness(harness, manifest).includes(values.model)
+) {
+  console.error(
+    `${values.model} is not a ${harness} model in the ${manifestSource} manifest; passing it through.`,
+  );
+}
+const model = values.model ?? resolveTier("floor", harness, manifest)[0]!;
 if (values.out === undefined && !values["dry-run"]) throw new Error("Pass --out <dir>.");
 const catalog = values.catalog;
 if (!isCatalog(catalog)) throw new Error("--catalog is j5 or upstream.");

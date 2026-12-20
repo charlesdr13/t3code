@@ -11,6 +11,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { loadModelManifest } from "./modelTier.ts";
+
 const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const repo = NodePath.resolve(here, "../..");
 const dockerfile = NodeFS.readFileSync(NodePath.join(here, "Dockerfile"), "utf8");
@@ -23,6 +25,7 @@ const network = `j5-eval-${id}-internal`;
 const proxy = `j5-eval-${id}-egress`;
 const codexVolume = "j5-eval-codex-home";
 const ALLOW = ["api.anthropic.com", "chatgpt.com", "auth.openai.com"];
+const MANIFEST_IN_CONTAINER = "/etc/j5-eval/model-manifest.json";
 
 const docker = (args: ReadonlyArray<string>, options: { quiet?: boolean } = {}) => {
   const result = NodeChildProcess.spawnSync("docker", args, {
@@ -70,7 +73,11 @@ const down = () => {
 
 let calls = 0;
 /** Runs one command in a fresh runner container on the internal network; resolves its exit code. */
-const inContainer = async (command: ReadonlyArray<string>, interactive: boolean) => {
+const inContainer = async (
+  command: ReadonlyArray<string>,
+  interactive: boolean,
+  manifestFile?: string,
+) => {
   up();
   const out = NodePath.join(repo, "evals/runs");
   NodeFS.mkdirSync(out, { recursive: true });
@@ -86,6 +93,7 @@ const inContainer = async (command: ReadonlyArray<string>, interactive: boolean)
     `HTTPS_PROXY=http://${proxy}:3128`,
     `https_proxy=http://${proxy}:3128`,
     `EVAL_COMMIT=${commit || "unknown"}`,
+    ...(manifestFile ? [`EVAL_MODEL_MANIFEST=${MANIFEST_IN_CONTAINER}`] : []),
   ];
   const tokenFile = process.env.CLAUDE_TOKEN_FILE;
   if (tokenFile) {
@@ -109,6 +117,7 @@ const inContainer = async (command: ReadonlyArray<string>, interactive: boolean)
       `${out}:${out}`,
       "-v",
       `${codexVolume}:/home/user/.codex`,
+      ...(manifestFile ? ["-v", `${manifestFile}:${MANIFEST_IN_CONTAINER}:ro`] : []),
       "-w",
       repo,
       image,
@@ -127,12 +136,12 @@ const inContainer = async (command: ReadonlyArray<string>, interactive: boolean)
  * `run`: with `--shards n`, n containers each run every n-th case, so samples run in parallel with
  * their own checkout and Claude home; the Codex login volume is shared, as on one machine.
  */
-const run = async (flags: ReadonlyArray<string>) => {
+const run = async (flags: ReadonlyArray<string>, manifestFile: string) => {
   const runner = ["node", NodePath.join(here, "run.ts")];
   const at = flags.indexOf("--shards");
   const shards = at === -1 ? 1 : Number(flags[at + 1]);
   const rest = at === -1 ? flags : flags.toSpliced(at, 2);
-  if (shards <= 1) return inContainer([...runner, ...rest], false);
+  if (shards <= 1) return inContainer([...runner, ...rest], false, manifestFile);
   const outAt = rest.indexOf("--out");
   const out = rest[outAt + 1];
   if (outAt === -1 || out === undefined) throw new Error("Pass --out <dir>.");
@@ -148,10 +157,11 @@ const run = async (flags: ReadonlyArray<string>) => {
           `${out}/shard-${i}`,
         ],
         false,
+        manifestFile,
       ),
     ),
   );
-  const merged = await inContainer([...runner, ...rest, "--merge"], false);
+  const merged = await inContainer([...runner, ...rest, "--merge"], false, manifestFile);
   return Math.max(merged, ...codes);
 };
 
@@ -173,9 +183,15 @@ switch (command) {
   case "exec":
     process.exit(await inContainer(passed, process.stdin.isTTY === true));
     break;
-  case "run":
-    process.exit(await run(passed));
-    break;
+  case "run": {
+    // The container can't reach GitHub, so the host resolves the manifest and mounts it.
+    const { manifest, source } = await loadModelManifest();
+    console.error(`Model manifest: ${source}`);
+    const file = NodePath.join(NodeOS.tmpdir(), `j5-eval-${id}-${process.pid}-manifest.json`);
+    NodeFS.writeFileSync(file, JSON.stringify(manifest));
+    const code = await run(passed, file).finally(() => NodeFS.rmSync(file, { force: true }));
+    process.exit(code);
+  }
   default:
     console.error(
       "Usage: launch.ts build | login-codex | run -- <flags> | exec -- <cmd> | logs | down",
