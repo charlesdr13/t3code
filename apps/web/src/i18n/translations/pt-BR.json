@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "Este ambiente não informa o status da execução ativa.",
   "5b3fb2f0e043a321": "Não há tempo de conclusão medido para a execução mais recente.",
   "1ac9db04d4363102": "Este ambiente está indisponível. Os dados de execução e de atividade estão desatualizados.",
+  "9d4a2229d5294230": "O J5 Code é um fork não oficial do T3 Code. Ele não tem vínculo com a T3 Tools, Inc. e não é endossado nem mantido por ela.",
   "ad201867cf88ea59": "Outras novidades de {product}",
   "f7944121479f6c92": "Os projetos podem abranger vários repositórios. Subagentes e chats paralelos abrem ao lado da thread deles, e a paleta de comandos traz as ações da thread aberta. Concluir e adiar funcionam enquanto uma máquina está offline, e há muito mais.",
   "7b3aeff9b8ec73bd": "Um login melhor para sua equipe",

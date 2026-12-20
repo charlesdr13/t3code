@@ -8,6 +8,7 @@ paths:
   - .github/ISSUE_TEMPLATE/via-triage.yml
   - .github/SECURITY.md
   - SECURITY.md
+  - apps/desktop/gt.config.json
   - apps/desktop/package.json
   - apps/desktop/resources/dmg/dmg-background-latest.svg
   - apps/desktop/resources/dmg/dmg-background-nightly.svg
@@ -34,8 +35,10 @@ paths:
   - apps/mobile/assets/android-splash-icon-dev.png
   - apps/mobile/assets/android-splash-icon-nightly.png
   - apps/mobile/assets/android-splash-icon-prod.png
+  - apps/mobile/assets/widget/T3Mark.svg
   - apps/mobile/package.json
   - apps/mobile/src/App.tsx
+  - apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
   - apps/server/package.json
   - apps/server/src/auth/McpOAuth.ts
   - apps/server/src/binCli.ts
@@ -63,6 +66,8 @@ paths:
   - apps/web/public/favicon-16x16.png
   - apps/web/public/favicon-32x32.png
   - apps/web/public/favicon.ico
+  - apps/web/public/icon-192x192.png
+  - apps/web/public/icon-512x512.png
   - apps/web/src/branding.ts
   - apps/web/src/components/GitHubStarPrompt.test.ts
   - apps/web/src/components/GitHubStarPrompt.tsx
@@ -73,6 +78,7 @@ paths:
   - apps/web/src/components/desktopUpdate.logic.ts
   - apps/web/src/components/onboarding/WelcomePage.tsx
   - apps/web/src/components/settings/ConnectionsSettings.tsx
+  - apps/web/src/components/settings/SettingsPanels.tsx
   - apps/web/src/components/sidebar/SidebarChrome.tsx
   - apps/web/src/components/ui/standalone-page.tsx
   - apps/web/src/legalLinks.ts
@@ -90,6 +96,8 @@ paths:
   - assets/dev/blueprint-web-favicon-16x16.png
   - assets/dev/blueprint-web-favicon-32x32.png
   - assets/dev/blueprint-web-favicon.ico
+  - assets/dev/blueprint-web-icon-192x192.png
+  - assets/dev/blueprint-web-icon-512x512.png
   - assets/dev/blueprint-windows.ico
   - assets/nightly/app-icon.icon/Assets/text.svg
   - assets/nightly/app-icon.icon/icon.json
@@ -100,6 +108,8 @@ paths:
   - assets/nightly/nightly-web-favicon-16x16.png
   - assets/nightly/nightly-web-favicon-32x32.png
   - assets/nightly/nightly-web-favicon.ico
+  - assets/nightly/nightly-web-icon-192x192.png
+  - assets/nightly/nightly-web-icon-512x512.png
   - assets/nightly/nightly-windows.ico
   - assets/prod/app-icon.icon/Assets/text.svg
   - assets/prod/app-icon.icon/icon.json
@@ -110,6 +120,8 @@ paths:
   - assets/prod/t3-black-web-favicon-16x16.png
   - assets/prod/t3-black-web-favicon-32x32.png
   - assets/prod/t3-black-web-favicon.ico
+  - assets/prod/t3-black-web-icon-192x192.png
+  - assets/prod/t3-black-web-icon-512x512.png
   - assets/prod/t3-black-windows.ico
   - packages/contracts/src/orchestratorMcp.ts
   - packages/contracts/src/settings.ts

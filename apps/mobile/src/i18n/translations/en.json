@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "This environment does not report the active run's status.",
   "5b3fb2f0e043a321": "The latest run has no measured completion time.",
   "1ac9db04d4363102": "This environment is unavailable; runtime and activity are not current.",
+  "9d4a2229d5294230": "J5 Code is an unofficial fork of T3 Code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.",
   "ad201867cf88ea59": "Also new, from {product}",
   "f7944121479f6c92": "Projects can span several repositories. Subagents and side chats open beside their thread, and the command palette has the open thread's actions. Settle and snooze work while a machine is offline, and there is much more.",
   "7b3aeff9b8ec73bd": "A better login for your team",

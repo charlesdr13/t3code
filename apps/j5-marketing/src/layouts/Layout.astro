@@ -2,7 +2,7 @@
 import dmSansLatinUrl from "../assets/fonts/dm-sans-latin.woff2?url";
 import "../styles/fonts.css";
 import BoatSprite from "../components/BoatSprite.astro";
-import { GITHUB_REPOSITORY_URL, LICENSE_URL, T3_SITE_URL, INSTALL_DOCS_URL, GITHUB_RELEASES_URL } from "../lib/site";
+import { FORK_NOTICE, GITHUB_REPOSITORY_URL, LICENSE_URL, T3_SITE_URL, INSTALL_DOCS_URL, GITHUB_RELEASES_URL } from "../lib/site";
 
 interface Props {
   title?: string;
@@ -10,9 +10,9 @@ interface Props {
 }
 
 const {
-  title = "J5 Code: T3 Code with a fleet layer",
+  title = "Run coding agents in groups with J5 Code",
   description =
-    "J5 Code is T3 Code with a fleet layer: Crews and agent-to-agent messaging with a ledger, so one person can run many long-lived coding agents.",
+    "Run coding agents in groups with Crews, Playbooks and agent-to-agent messaging. " + FORK_NOTICE,
 } = Astro.props;
 
 // The newest release page, read from the pages so a new release needs no nav edit.
@@ -84,7 +84,7 @@ const socialImageUrl = new URL("/og.png", Astro.site);
           <div class="footer-brand">
             <img src="/j5-app-icon.svg" alt="" width="20" height="20" loading="lazy" decoding="async" />
             <span>
-              J5 Code is a tracking fork of <a href={T3_SITE_URL} target="_blank" rel="noopener noreferrer">T3 Code</a>. <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">MIT licensed</a>.
+              {FORK_NOTICE} <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">MIT licensed</a>.
             </span>
           </div>
           <div class="footer-links">
@@ -462,6 +462,8 @@ const socialImageUrl = new URL("/og.png", Astro.site);
   }
 
   .footer-brand {
+    max-width: 510px;
+    line-height: 1.5;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -470,6 +472,7 @@ const socialImageUrl = new URL("/og.png", Astro.site);
   }
 
   .footer-brand img {
+    flex-shrink: 0;
     width: 20px;
     height: 20px;
     border-radius: 5px;
