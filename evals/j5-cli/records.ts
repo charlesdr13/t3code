@@ -131,6 +131,21 @@ const timing = ({ inputs, finishedAt }: Run) => {
   return { wallMs: end - start, preparationMs: submitted - start, scheduledMs: end - submitted };
 };
 
+const warnings = ({ dir, inputs }: Run) => {
+  const file = NodePath.join(dir, "warnings.log");
+  const versions = inputs.plan.jobs.flatMap(({ jobId, harness, baseline }) => {
+    const current = inputs.versions[harness];
+    if (!baseline || current === baseline.cliVersion) return [];
+    const prior = baseline.cliVersion === "unknown" ? "unverified" : baseline.cliVersion;
+    return [
+      `${jobId} CLI ${prior} → ${current}. A CLI change may explain differences from baseline.`,
+    ];
+  });
+  return NodeFS.existsSync(file)
+    ? versions.concat(NodeFS.readFileSync(file, "utf8").trim().split("\n"))
+    : versions;
+};
+
 export const status = (run: Run) => ({
   runId: run.inputs.runId,
   dir: run.dir,
@@ -139,9 +154,7 @@ export const status = (run: Run) => ({
   finishedAt: run.finishedAt,
   ...timing(run),
   workers: run.active.size,
-  warnings: NodeFS.existsSync(NodePath.join(run.dir, "warnings.log"))
-    ? NodeFS.readFileSync(NodePath.join(run.dir, "warnings.log"), "utf8").trim().split("\n")
-    : [],
+  warnings: warnings(run),
   capacity: run.inputs.capacity,
   jobs: run.jobs
     .map(({ settings, cells }) => ({
@@ -181,6 +194,7 @@ export const save = (run: Run) => {
       Math.round(info.wallMs / 1000) +
       `s elapsed (${Math.round(info.preparationMs / 1000)}s preparing, ${Math.round(info.scheduledMs / 1000)}s since submission)`,
     info.reason ?? "",
+    ...info.warnings,
     "",
     "Agent tokens — " + tokens(run.usage),
     "",
@@ -208,7 +222,7 @@ export const save = (run: Run) => {
             ? "preliminary miss"
             : "pending"
           : regression(c)
-            ? "regression"
+            ? "observed regression"
             : failed(c)
               ? "failed"
               : "passed";

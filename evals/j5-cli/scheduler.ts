@@ -117,7 +117,7 @@ export const createScheduler = (
     if (regression(cell)) {
       if (run.inputs.plan.stopOnRegression) {
         run.state = "stopping";
-        run.reason = "Confirmed regression in " + jobId + " / " + id;
+        run.reason = "Observed regression from baseline in " + jobId + " / " + id;
       }
       const baseline = cell.item.baseline!;
       notify(

@@ -114,7 +114,8 @@ export const prepare = (repo: string, dir: string, request: Manifest, remote: st
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const plan = JSON.parse(output) as Plan;
+  const plan = JSON.parse(output) as Plan | { error: string };
+  if ("error" in plan) throw new Error(plan.error);
   if (plan.protocol !== 1)
     throw new Error("Incompatible eval worker protocol. Use a v1 runner commit.");
   return { provenance, lock, plan, settings: digest(output) };

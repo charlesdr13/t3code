@@ -38,15 +38,20 @@ const connect = () =>
 
 const launch = () =>
   new Promise<void>((resolve, reject) => {
-    const child = NodeChildProcess.fork(
-      NodePath.join(import.meta.dirname, "launch.ts"),
-      ["daemon"],
-      {
-        detached: true,
-        cwd: root,
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        execArgv: [],
-      },
+    // A new session alone still belongs to the submitting agent's systemd scope.
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    const scope =
+      process.platform === "linux" &&
+      runtime &&
+      NodeFS.existsSync(NodePath.join(runtime, "systemd/private")) &&
+      process.env.PATH?.split(NodePath.delimiter).some((dir) =>
+        NodeFS.existsSync(NodePath.join(dir, "systemd-run")),
+      );
+    const args = [NodePath.join(import.meta.dirname, "launch.ts"), "daemon"];
+    const child = NodeChildProcess.spawn(
+      scope ? "systemd-run" : process.execPath,
+      scope ? ["--user", "--scope", "--quiet", "--collect", "--", process.execPath, ...args] : args,
+      { detached: true, cwd: root, stdio: ["ignore", "ignore", "ignore", "ipc"] },
     );
     child.once("error", reject);
     child.once("exit", () => reject(new Error("Scheduler exited before binding its socket.")));

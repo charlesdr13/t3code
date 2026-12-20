@@ -8,7 +8,7 @@ import { init, request, root, serve } from "./connection.ts";
 import { build, dockerPool, login, removeOrphans } from "./docker.ts";
 import { decodeManifest, jsonSchema } from "./manifest.ts";
 import { createScheduler } from "./scheduler.ts";
-import { exportRun, integrations, type Config } from "./integrations.ts";
+import { exportRun, integrations, sanitize, type Config } from "./integrations.ts";
 import { restore } from "./records.ts";
 import { prepare } from "./source.ts";
 
@@ -19,6 +19,15 @@ const configuration = (): Config => {
   return NodeFS.existsSync(file) ? JSON.parse(NodeFS.readFileSync(file, "utf8")) : {};
 };
 const daemon = async () => {
+  process.on("uncaughtExceptionMonitor", (error: NodeJS.ErrnoException) => {
+    const entry = sanitize({
+      at: new Date().toISOString(),
+      code: error.code,
+      syscall: error.syscall,
+      error: error.stack ?? error.message,
+    });
+    NodeFS.appendFileSync(NodePath.join(root, "scheduler.log"), entry + "\n", { mode: 0o600 });
+  });
   const config = configuration();
   const publish = integrations(config);
   const budget = {
@@ -107,21 +116,6 @@ const cli = async () => {
       if (!tokenFile || !NodeFS.readFileSync(tokenFile, "utf8").trim())
         throw new Error("Set CLAUDE_TOKEN_FILE for the shell simulator.");
       const image = await build(NodePath.join(dir, "source/evals/j5-cli"));
-      for (const job of prepared.plan.jobs) {
-        if (
-          job.baseline &&
-          job.baseline.cliVersion !== "unknown" &&
-          job.baseline.cliVersion !== image.versions[job.harness]
-        ) {
-          throw new Error(
-            job.jobId +
-              " baseline CLI " +
-              job.baseline.cliVersion +
-              " differs from " +
-              image.versions[job.harness],
-          );
-        }
-      }
       const inputs = {
         ...prepared,
         ...image,

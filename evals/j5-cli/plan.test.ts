@@ -75,6 +75,7 @@ it("keeps one selected baseline run and revision per job", () => {
       });
       return expand(request).jobs[0]!.baseline;
     };
+    assert.throws(() => compare({ ...prior, model: "other-model" }), /Pin a matching model/);
     assert.throws(() => compare({ ...prior, runId: "different" }), /multiple runs/);
     assert.throws(() => compare({ ...prior, commit: "c".repeat(40) }), /multiple commits/);
     assert.include(compare({ ...prior, jobId: "job-2", runId: "other" }), {

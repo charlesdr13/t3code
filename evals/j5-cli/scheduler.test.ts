@@ -185,10 +185,11 @@ it("coalesces notifications and replays stable redacted records from disk to a l
     runId: "before",
     commit: "a".repeat(40),
     jobId: "previous",
-    cliVersion: "fixture",
+    cliVersion: "prior-cli",
     sha256: "digest",
   };
   f.inputs.plan.jobs[0]!.baseline = prior;
+  f.inputs.plan.jobs[1]!.baseline = { ...prior, cliVersion: "unknown" };
   const cases = f.inputs.plan.jobs[0]!.cases;
   for (let i = 1; i <= 24; i++) cases.push({ ...cases[0]!, id: "late-" + i });
   const runner = f.harness(
@@ -200,8 +201,16 @@ it("coalesces notifications and replays stable redacted records from disk to a l
     }),
     integrations({ j5: { origin: url, tokenFile: passwordFile } }),
   );
-  runner.submit(f.inputs);
+  const receipt = runner.submit(f.inputs);
+  const warning = "codex CLI prior-cli → fixture";
+  assert.include(receipt.warnings.join(" "), warning);
+  assert.include(receipt.warnings.join(" "), "claude CLI unverified → fixture");
   await runner.drained;
+  assert.include(NodeFS.readFileSync(NodePath.join(f.dir, "summary.md"), "utf8"), warning);
+  assert.deepStrictEqual(
+    JSON.parse(NodeFS.readFileSync(NodePath.join(f.dir, "status.json"), "utf8")).warnings,
+    receipt.warnings,
+  );
   const run = restore(f.dir);
   for (let i = 0; i < 2; i++) await exportRun(run, { url, user: "test", passwordFile });
   assert.deepStrictEqual(
@@ -220,6 +229,7 @@ it("coalesces notifications and replays stable redacted records from disk to a l
   assert.deepStrictEqual(ids[0], ids[1]);
   assert.notMatch(JSON.stringify(batches), /fixture-password|hidden-value|invented-token/);
   const message = JSON.parse(await received.promise).message;
+  assert.include(message, warning);
   assert.include(message, "first pass");
   assert.include(message, "regression");
   assert.include(message, "final");

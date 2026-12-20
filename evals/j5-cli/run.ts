@@ -144,7 +144,11 @@ const runOne = async (task: Task) => {
 
 const input = JSON.parse(NodeFS.readFileSync(0, "utf8"));
 if (process.argv[2] === "plan") {
-  console.log(JSON.stringify(expand(decodeManifest(input))));
+  try {
+    console.log(JSON.stringify(expand(decodeManifest(input))));
+  } catch (cause) {
+    console.log(JSON.stringify({ error: cause instanceof Error ? cause.message : String(cause) }));
+  }
 } else if (process.argv[2] === "sample") {
   console.log(JSON.stringify(await runOne(input)));
 } else throw new Error("Submit a manifest with launch.ts");

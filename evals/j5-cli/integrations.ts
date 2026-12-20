@@ -129,6 +129,7 @@ export const integrations = (config: Config) => {
     const message = [
       "Eval " + info.runId + " · " + [...events].join(", ") + " · " + info.state,
       ...regressions,
+      ...info.warnings,
       summary,
       info.workers + "/" + info.capacity.host + " workers",
       info.reason,
