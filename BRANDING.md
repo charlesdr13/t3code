@@ -56,8 +56,12 @@ unchanged. For new copy in files upstream already had, use the `git grep` step i
 
 ## App icons
 
-- If upstream redraws its icon sources, keep J5's layers (each channel's `text.svg`, prod's
-  `background.svg`, dev's `annotations.svg`) and re-export. Generated files keep upstream's names.
+- Keep J5's boats and backgrounds when upstream redraws its icons. Run `vp run icons:export`
+  for iOS, Linux, Windows and web, and `vp run icons:export:android` for Android. Generated
+  files keep upstream's names.
+- Development uses solid sRGB `#205EBA` in Icon Composer and the same fill in Android's
+  `background.svg`. Nightly shares its [moonlit sea](assets/nightly/app-icon.icon/Assets/background.svg)
+  across platforms. Its 192pt canvas leaves 32pt on each side for Android's adaptive mask.
 - Each `text.svg` is plain `<path>` elements fitted around 64,64 in the 90×75pt box that
   `scripts/export-android-icons.ts` uses (`TEXT`), because that script lifts those paths for each
   channel's Android foreground.
@@ -68,22 +72,7 @@ unchanged. For new copy in files upstream already had, use the `git grep` step i
   Composer 27's "macOS pre-Tahoe" export comes out full-bleed, so `assets/README.md`'s recipe
   doesn't apply to them.
 
-### Install icons and widgets
-
-The 192px and 512px web manifest icons use the J5 boats from each channel's
-`app-icon.icon/Assets/text.svg`. Export with Icon Composer's iOS Default rendition at 1×,
-design generation 26. Production uses the Captain project as is. For these two sizes,
-`icons:export` would restore the native backgrounds, so re-export from temporary project
-copies for development and nightly. Start with only the Boat layer in its original group.
-
-- Development uses a solid sRGB `#205EBA` field. Center the speedboat and its wake at scale 7
-  with translation `[-49, 49]` points.
-- Nightly keeps the searchlight boat at its native position and scale. Add J5's
-  [moonlit sea](assets/nightly/nightly-web-background.svg) behind it in the same group,
-  centered at scale 8.1 with glass off over solid sRGB `#261D55`.
-
-Keep the `*-web-icon-*.png` names. Copy development's pair to `apps/web/public/icon-*.png`.
-Hosted and packaged builds select the channel's pair through `scripts/lib/brand-assets.ts`.
+### Widgets
 
 The iOS widget and Live Activity share the mobile `J5Wordmark` path in
 `apps/mobile/assets/widget/T3Mark.svg`. Keep the internal asset name and the transparent

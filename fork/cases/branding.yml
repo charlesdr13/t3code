@@ -87,6 +87,7 @@ paths:
   - apps/web/tsconfig.json
   - apps/web/vite.config.ts
   - assets/dev/app-icon.icon/Assets/annotations.svg
+  - assets/dev/app-icon.icon/Assets/background.svg
   - assets/dev/app-icon.icon/Assets/text.svg
   - assets/dev/app-icon.icon/icon.json
   - assets/dev/blueprint-ios-1024.png
@@ -99,6 +100,9 @@ paths:
   - assets/dev/blueprint-web-icon-192x192.png
   - assets/dev/blueprint-web-icon-512x512.png
   - assets/dev/blueprint-windows.ico
+  - assets/nightly/app-icon.icon/Assets/background.svg
+  - assets/nightly/app-icon.icon/Assets/cloud-lower-left.svg
+  - assets/nightly/app-icon.icon/Assets/cloud-upper-right.svg
   - assets/nightly/app-icon.icon/Assets/text.svg
   - assets/nightly/app-icon.icon/icon.json
   - assets/nightly/nightly-ios-1024.png
