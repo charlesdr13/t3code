@@ -1,0 +1,230 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import type { Manifest } from "./manifest.ts";
+import type { prepare } from "./source.ts";
+import { done, failed, queue, regression, type Capacity, type Row, type Task } from "./schedule.ts";
+import { emptyUsage, type Usage } from "./usage.ts";
+
+export type Inputs = ReturnType<typeof prepare> & {
+  request: Manifest;
+  runId: string;
+  image: string;
+  versions: { codex: string; claude: string };
+  submittedAt: string;
+  capacity: Capacity;
+};
+export type State =
+  | "running"
+  | "pausing"
+  | "paused"
+  | "stopping"
+  | "stopped"
+  | "cancelling"
+  | "cancelled"
+  | "completed"
+  | "interrupted";
+export type Run = {
+  dir: string;
+  inputs: Inputs;
+  state: State;
+  reason: string | null;
+  finishedAt: string | null;
+  jobs: ReturnType<typeof queue>;
+  active: Map<number, Task>;
+  usage: Usage;
+  shell: Usage;
+};
+
+const add = (sum: Usage, usage: Usage | undefined) => {
+  if (!usage) return;
+  sum.inputTokens += usage.inputTokens;
+  sum.cachedInputTokens += usage.cachedInputTokens;
+  sum.outputTokens += usage.outputTokens;
+  sum.apiCostUsd += usage.apiCostUsd;
+};
+
+export const atomic = (file: string, value: string) => {
+  NodeFS.writeFileSync(file + ".tmp", value, { flush: true });
+  NodeFS.renameSync(file + ".tmp", file);
+};
+
+export const readRows = (dir: string): Row[] => {
+  const data = NodeFS.readFileSync(NodePath.join(dir, "results.jsonl"), "utf8");
+  return data
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Row);
+};
+
+export const restore = (dir: string): Run => {
+  const inputs = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(dir, "manifest.json"), "utf8"),
+  ) as Inputs;
+  if (inputs.plan.protocol !== 1) throw new Error("Incompatible saved run protocol");
+  const rows = readRows(dir);
+  const usage = emptyUsage(),
+    shell = emptyUsage();
+  for (const row of rows) {
+    add(usage, row.usage);
+    add(shell, row.shellUsage);
+  }
+  const status = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "status.json"), "utf8")) as Pick<
+    Run,
+    "state" | "reason" | "finishedAt"
+  >;
+  return {
+    dir,
+    inputs,
+    jobs: queue(inputs.plan, rows),
+    active: new Map(),
+    usage,
+    shell,
+    ...{ state: status.state, reason: status.reason, finishedAt: status.finishedAt },
+  };
+};
+
+export const append = (run: Run, row: Row) => {
+  NodeFS.appendFileSync(NodePath.join(run.dir, "results.jsonl"), JSON.stringify(row) + "\n", {
+    flush: true,
+  });
+  add(run.usage, row.usage);
+  add(run.shell, row.shellUsage);
+};
+
+export const failures = (run: Run) =>
+  run.jobs.flatMap(({ settings, cells }) =>
+    cells
+      .filter((c) => failed(c) || c.errors || c.unsupported)
+      .map((c) => ({
+        jobId: settings.jobId,
+        id: c.item.id,
+        graded: c.graded,
+        passed: c.passed,
+        failed: failed(c),
+        regression: regression(c),
+        infrastructureErrors: c.errors,
+        unsupported: c.unsupported,
+      })),
+  );
+
+export const status = (run: Run) => ({
+  runId: run.inputs.runId,
+  dir: run.dir,
+  state: run.state,
+  reason: run.reason,
+  finishedAt: run.finishedAt,
+  wallMs:
+    (run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(run.inputs.submittedAt),
+  workers: run.active.size,
+  capacity: run.inputs.capacity,
+  jobs: run.jobs
+    .map(({ settings, cells }) => ({
+      jobId: settings.jobId,
+      model: settings.model,
+      harness: settings.harness,
+      cases: cells.length,
+      completed: cells.filter(done).length,
+      graded: cells.reduce((n, c) => n + c.graded, 0),
+      passed: cells.reduce((n, c) => n + c.passed, 0),
+      failed: cells.filter(failed).length,
+      regressions: cells.filter(regression).map((c) => c.item.id),
+      infrastructureErrors: cells.reduce((n, c) => n + c.errors, 0),
+      unsupported: cells.filter((c) => c.unsupported).length,
+      running: [...run.active.values()]
+        .filter((task) => task.jobId === settings.jobId)
+        .map((task) => task.id),
+    }))
+    .toSorted((a, b) => a.jobId.localeCompare(b.jobId)),
+});
+
+const tokens = (usage: Usage) =>
+  usage.inputTokens +
+  " input, " +
+  usage.cachedInputTokens +
+  " cached, " +
+  usage.outputTokens +
+  " output, $" +
+  usage.apiCostUsd.toFixed(2) +
+  " reported API equivalent";
+
+export const save = (run: Run) => {
+  const info = status(run);
+  const lines = [
+    "# CLI eval " + info.runId,
+    "",
+    run.inputs.provenance.commit +
+      " · " +
+      info.state +
+      " · " +
+      Math.round(info.wallMs / 1000) +
+      "s elapsed",
+    info.reason ?? "",
+    "",
+    "Agent tokens — " + tokens(run.usage),
+    "",
+    "Simulator tokens — " + tokens(run.shell),
+  ];
+  for (const job of info.jobs) {
+    const { cells, settings } = run.jobs.find((j) => j.settings.jobId === job.jobId)!;
+    lines.push(
+      "",
+      "## " + job.jobId + " · " + job.harness + " · " + job.model + " · " + settings.effort,
+      "",
+      job.completed +
+        "/" +
+        job.cases +
+        " cases complete, " +
+        job.passed +
+        "/" +
+        job.graded +
+        " samples passed, " +
+        job.failed +
+        " cases failed, " +
+        job.infrastructureErrors +
+        " infrastructure errors, " +
+        job.unsupported +
+        " unsupported.",
+      "",
+      "| Case | Kind | Passed / graded | Baseline | Outcome |",
+      "| --- | --- | --- | --- | --- |",
+    );
+    for (const c of cells) {
+      const outcome = c.unsupported
+        ? "unsupported"
+        : !done(c)
+          ? "pending"
+          : regression(c)
+            ? "regression"
+            : failed(c)
+              ? "failed"
+              : "passed";
+      lines.push(
+        "| " +
+          [
+            c.item.id,
+            c.item.kind,
+            c.passed + "/" + c.graded,
+            c.item.baseline === null ? "—" : Math.round(c.item.baseline * 100) + "%",
+            outcome,
+          ].join(" | ") +
+          " |",
+      );
+    }
+    for (const [kind, members] of Map.groupBy(cells, (c) => c.item.kind)) {
+      lines.push(
+        "",
+        "**" +
+          kind +
+          "** " +
+          members.reduce((n, c) => n + c.passed, 0) +
+          "/" +
+          members.reduce((n, c) => n + c.graded, 0) +
+          " samples passed",
+      );
+    }
+  }
+  atomic(NodePath.join(run.dir, "summary.md"), lines.join("\n") + "\n");
+  atomic(NodePath.join(run.dir, "status.json"), JSON.stringify(info));
+  return info;
+};
