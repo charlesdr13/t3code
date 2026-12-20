@@ -254,6 +254,34 @@ it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
     }
   },
 );
+it("a renewed shared login releases new submissions while held runs await resume", async () => {
+  using f = fixture();
+  const marker = NodePath.join(f.root, "codex-held");
+  NodeFS.writeFileSync(marker, "authentication");
+  const dispatched: string[] = [];
+  const finished = Promise.withResolvers<Run>();
+  const scheduler = f.harness(
+    async (_, task) => {
+      dispatched.push(task.harness);
+      return pass;
+    },
+    (run, event) => {
+      if (event === "final") finished.resolve(run);
+    },
+  );
+  f.inputs.plan.jobs.splice(1);
+  assert.equal(scheduler.submit(f.inputs).codexHold, "authentication");
+  assert.equal((await scheduler.drained).state, "paused");
+  scheduler.codexLoggedIn();
+  assert.include(scheduler.handle("status", f.runId), { state: "paused", codexHeld: true });
+  assert.isFalse(NodeFS.existsSync(marker));
+  const id = NodeCrypto.randomUUID();
+  NodeFS.mkdirSync(NodePath.join(f.root, id));
+  assert.equal(scheduler.submit({ ...f.inputs, runId: id }).codexHold, null);
+  assert.equal((await finished.promise).inputs.runId, id);
+  assert.deepStrictEqual(dispatched, ["codex", "codex"]);
+});
+
 it("holds Codex across a scheduler restart during the recovery attempt", async () => {
   using f = fixture();
   const probing = Promise.withResolvers<void>();
@@ -268,6 +296,7 @@ it("holds Codex across a scheduler restart during the recovery attempt", async (
     plan: { ...f.inputs.plan, jobs: f.inputs.plan.jobs.slice(0, 1) },
   });
   await probing.promise;
+  interrupted.codexLoggedIn();
   const id = NodeCrypto.randomUUID();
   NodeFS.mkdirSync(NodePath.join(f.root, id));
   const dispatched: string[] = [];
@@ -275,12 +304,18 @@ it("holds Codex across a scheduler restart during the recovery attempt", async (
     dispatched.push(task.harness);
     return pass;
   });
+  next.codexLoggedIn();
   assert.equal(next.submit({ ...f.inputs, runId: id }).codexHold, "inconclusive");
   assert.equal((await next.drained).state, "paused");
   assert.deepStrictEqual(dispatched, ["claude", "claude"]);
   const resumed = f.harness(async () => pass);
-  resumed.handle("resume", id);
+  assert.include(resumed.handle("status", f.runId), {
+    state: "interrupted",
+    codexHold: "inconclusive",
+  });
+  resumed.handle("resume", f.runId);
   assert.equal((await resumed.drained).state, "completed");
+  assert.include(resumed.handle("status", id), { state: "paused" });
 });
 
 it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {

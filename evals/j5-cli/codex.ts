@@ -330,7 +330,7 @@ export const runCodex = async (
           usage.cachedInputTokens = Number(total.cachedInputTokens ?? 0);
           usage.outputTokens = Number(total.outputTokens ?? 0);
         } else if (method === "error" && params.willRetry === false) {
-          authFailure = codexAuthFailure(params.error);
+          authFailure = codexAuthFailure(params.error) ?? authFailure;
         } else if (method === "turn/completed") {
           const turn = isRecord(params.turn) ? params.turn : {};
           authFailure =

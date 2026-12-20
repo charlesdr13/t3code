@@ -12,6 +12,7 @@ const protocol = 1;
 export const root = NodePath.join(NodeOS.homedir(), ".j5-evals");
 const socket = NodePath.join(root, "scheduler.sock");
 export type Request = (
+  | { command: "codex-logged-in" }
   | { command: "submit"; inputs: Omit<Inputs, "capacity"> }
   | { command: Command; id: string; jobId?: string | undefined; caseId?: string | undefined }
 ) & { tokenFile?: string | undefined };

@@ -64,6 +64,7 @@ const daemon = async () => {
   );
   await serve(
     (message) => {
+      if (message.command === "codex-logged-in") return scheduler.codexLoggedIn();
       if (message.command === "submit")
         return scheduler.submit({ ...message.inputs, capacity: budget }, message.tokenFile);
       return scheduler.handle(
@@ -97,7 +98,12 @@ const cli = async () => {
   }
   if (command === "schema" && !args.length) return jsonSchema();
   if (command === "build" && !args.length) return build(here);
-  if (command === "login-codex" && !args.length) return login(here);
+  if (command === "login-codex" && !args.length) {
+    await login(here);
+    if (NodeFS.existsSync(NodePath.join(root, "codex-held")))
+      await request({ command: "codex-logged-in" });
+    return;
+  }
   if (
     (command === "run" || command === "dry-run") &&
     args.length === 2 &&

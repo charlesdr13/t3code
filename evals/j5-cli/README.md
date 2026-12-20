@@ -70,8 +70,8 @@ All Codex workers share the same eval-only device login. Simultaneous token refr
 
 Only a graded recovery attempt, pass or fail, restores parallel work automatically. Otherwise `evals status` shows `codexHeld: true` and configured notifications alert affected builders. Claude work continues, including in mixed runs. Once only held work remains the run pauses.
 
-- For `codexHold: "authentication"`, sign in again once with `evals login-codex`.
-- For `codexHold: "inconclusive"`, inspect the failed worker attempt and fix the underlying problem. A startup or transport failure leaves login status unknown.
+- For `codexHold: "authentication"`, sign in again once with `evals login-codex`. A successful login lets new submissions use Codex immediately.
+- For `codexHold: "inconclusive"`, check affected runs for worker errors and fix the underlying problem. A startup failure, transport error or interruption leaves login status unknown. The recovery attempt may belong to another run.
 
 Then run `evals resume "$run"` for each affected run, even if its Claude jobs are still running. Completed samples are preserved.
 

@@ -52,14 +52,22 @@ export const createScheduler = (
     held = reason;
     atomic(holdFile, reason);
   };
+  const clearHold = () => {
+    if (!held) return;
+    NodeFS.rmSync(holdFile, { force: true });
+    held = null;
+  };
   const release = (run: Run) => {
     if (!run.codexHold) return;
-    if (held) NodeFS.rmSync(holdFile, { force: true });
-    held = null;
+    clearHold();
     run.codexHold = null;
   };
   const pending = (run: Run, harness: Task["harness"]) =>
     run.jobs.some((j) => j.settings.harness === harness && j.cells.some((c) => !done(c)));
+  const awaitingProbe = (run: Run) =>
+    run.jobs.some(
+      (job) => job.settings.harness === "codex" && job.cells.some((cell) => cell.needsAuthRetry),
+    );
   const directory = (id: string) => {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid run ID");
     return NodePath.join(root, id);
@@ -83,7 +91,9 @@ export const createScheduler = (
           : run.state === "stopping"
             ? "stopped"
             : "completed";
-    if (run.state !== "paused") {
+    if (run.state === "paused") {
+      if (held && pending(run, "codex")) run.codexHold = held;
+    } else {
       run.finishedAt = new Date().toISOString();
       run.codexHold = null;
     }
@@ -196,12 +206,7 @@ export const createScheduler = (
       !runs.some(
         (run) =>
           [...run.active.values()].some((task) => task.harness === "codex") ||
-          (run.state === "running" &&
-            !run.codexHold &&
-            run.jobs.some(
-              (job) =>
-                job.settings.harness === "codex" && job.cells.some((cell) => cell.needsAuthRetry),
-            )),
+          (run.state === "running" && !run.codexHold && awaitingProbe(run)),
       )
     )
       hold("inconclusive");
@@ -243,6 +248,9 @@ export const createScheduler = (
   };
   return {
     busy: () => runs.length > 0,
+    codexLoggedIn: () => {
+      if (held === "authentication") clearHold();
+    },
     submit: (inputs: Inputs, tokenFile?: string) => {
       const dir = directory(inputs.runId);
       if (inputs.plan.protocol !== 1) throw new Error("Incompatible worker protocol");
@@ -257,6 +265,8 @@ export const createScheduler = (
     handle: (command: Command, id: string, jobId?: string, caseId?: string, tokenFile?: string) => {
       const active = runs.find((r) => r.inputs.runId === id);
       const run = active ?? restore(directory(id));
+      const priorState = run.state;
+      const priorHold = run.codexHold;
       if (!active && ["running", "pausing", "stopping", "cancelling"].includes(run.state)) {
         run.state =
           run.state === "cancelling"
@@ -271,8 +281,16 @@ export const createScheduler = (
           run.finishedAt = new Date().toISOString();
           notify(run, "final");
         }
-        save(run);
       }
+      // A pause or scheduler interruption can precede the shared hold notification.
+      if (
+        !active &&
+        held &&
+        (run.state === "paused" || run.state === "interrupted") &&
+        pending(run, "codex")
+      )
+        run.codexHold = held;
+      if (run.state !== priorState || run.codexHold !== priorHold) save(run);
       if (command === "status") return status(run);
       if (command === "failures") return failures(run);
       if (command === "case") {

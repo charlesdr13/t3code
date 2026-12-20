@@ -147,7 +147,7 @@ const warnings = ({ dir, inputs, codexHold }: Run) => {
   });
   if (codexHold === "inconclusive")
     versions.unshift(
-      "Codex recovery was inconclusive. Inspect the worker error, then run evals resume " +
+      "Codex recovery was inconclusive or interrupted. Check for worker errors across affected runs, then run evals resume " +
         inputs.runId,
     );
   if (codexHold === "authentication")
