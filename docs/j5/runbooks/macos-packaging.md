@@ -197,7 +197,7 @@ hand once the runners recover, or fix the failure first.
 To run the macOS jobs on your own Apple silicon Mac instead, start J5 Nightly, J5 Stable, J5 Release
 or J5 Signed macOS Build by hand with `-f self_hosted_macos=true`. Its macOS jobs wait for a runner
 labelled `j5-mac`. Then run `node scripts/j5/mac-runner.ts start` from a checkout on a machine where
-`gh` is signed in as a repository admin and SSH reaches the Mac.
+`gh` is signed in as the repository owner and SSH reaches the Mac.
 
 - **Setup, once:** on the controlling machine, write `~/.config/j5code/mac-runner.json` with
   `{"ssh": "<ssh destination of the Mac>"}`. Add `"runnerDir"` to change the runner folder on the
@@ -213,11 +213,37 @@ labelled `j5-mac`. Then run `node scripts/j5/mac-runner.ts start` from a checkou
 - **stop and status:** `stop` stops the runner, deletes any leftover `j5-mac` registration and cleans
   up. `status` shows the Mac's state and any registered runner.
 
-The runner ends any job that isn't a manual dispatch of this repository on `j5/main`, a
-`j5/release-*` or `j5/preview-*` branch, or a `v*` tag, because it signs with the Mac user's
-keychain. It stops the runner too, and `start` stops with it. Cleanup removes signing keychains a
-job left behind, `~/setup-pnpm`, `~/.electron-gyp`, `~/Library/Caches/electron`, the notarytool
-cache and the runner's work folder.
+Only the repository owner's manual dispatches and re-runs can use this Mac. The job hook accepts
+`j5/main`, `j5/release-<x.y.z>`, `j5/preview-<x.y.z>-<n>` and stable, nightly or preview release
+tags. It stops the runner on any other job. Cleanup removes signing keychains a job left behind,
+`~/setup-pnpm`, `~/.electron-gyp`, `~/Library/Caches/electron`, the notarytool cache and the runner's
+work folder.
+
+### Checking an unsigned build in a disposable Mac VM
+
+From a trusted checkout, the repository owner can run
+`node scripts/j5/mac-runner.ts vm start <full-commit-sha>` during an exclusive idle window. Review
+the commit first. The controller checks the signed-in GitHub account and the current `j5/main` tip
+before SSH. The guest checks the tip again before building. It runs packaging tests, builds and
+verifies an unsigned DMG and ZIP, prints their checksums and discards the clone. It never registers
+an Actions runner, receives signing credentials or publishes artifacts. Keep the controller's
+GitHub and SSH access private to the owner. Fork workflow approvals do not grant VM access.
+
+Set `vmDir` in the local runner config to a private folder on the Mac (mode 700). It needs
+`bin/tart` (2.43.0), `bin/softnet` (0.26.0, root-owned setuid, executable only by the operator's
+group and root), and a stopped `base` in its own `tart-home`. Use internal APFS directly. A nested
+disk image under the VM disk can panic the host. Provision Softnet separately with administrator
+approval. It blocks inbound connections and guest access to local networks and host services
+except for bridge DNS. There is no fallback to shared networking.
+
+Prepare the base from Apple media with a dedicated auto-login GUI user, the Tart guest agent
+(v0.16.0) as a GUI LaunchAgent, SSH off, Gatekeeper and SIP on, Xcode 27.2, and a `~/tools` shell
+file setting PATH for Node, pnpm and Rust. Leave out accounts, credentials, signing identities and
+workspaces. Keep the base powered off between jobs.
+
+Ctrl-C or a disconnected controller cancels the build. Use `vm status` to check for a running
+job or an interrupted cleanup. Use `vm stop` to request cancellation or remove an orphaned clone,
+then check for `idle` before starting another job.
 
 ### Going back to an older build
 

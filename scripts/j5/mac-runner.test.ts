@@ -52,6 +52,9 @@ const runGuard = (env: Record<string, string>, allowedRepo: string | null = REPO
 
 const dispatch = (ref: string) => ({
   GITHUB_REPOSITORY: REPO,
+  GITHUB_REPOSITORY_OWNER: "Owner",
+  GITHUB_ACTOR: "Owner",
+  GITHUB_TRIGGERING_ACTOR: "Owner",
   GITHUB_EVENT_NAME: "workflow_dispatch",
   GITHUB_REF: ref,
 });
@@ -60,8 +63,18 @@ describe("mac-runner-guard.sh", () => {
   it.each([
     ["j5/main", dispatch("refs/heads/j5/main"), true],
     ["a release branch", dispatch("refs/heads/j5/release-0.0.56"), true],
-    ["a preview branch", dispatch("refs/heads/j5/preview-connect"), true],
+    ["a preview branch", dispatch("refs/heads/j5/preview-1.2.3-4"), true],
     ["a release tag", dispatch("refs/tags/v0.0.56"), true],
+    ["a preview tag", dispatch("refs/tags/v1.2.3-preview.20250102.4"), true],
+    ["a nightly tag", dispatch("refs/tags/v1.2.3-nightly.20250102.4"), true],
+    ["a non-release tag", dispatch("refs/tags/v-test"), false],
+    ["a nested tag", dispatch("refs/tags/v1.2.3/foo"), false],
+    ["an RC tag", dispatch("refs/tags/v1.2.3-rc.1"), false],
+    ["a partial date", dispatch("refs/tags/v1.2.3-nightly.2025.1"), false],
+    ["an arbitrary preview", dispatch("refs/heads/j5/preview-test"), false],
+    ["an extra suffix", dispatch("refs/tags/v1.2.3-nightly.20250102.4-extra"), false],
+    ["a release prefix", dispatch("refs/heads/j5/release-test"), false],
+    ["an incomplete preview", dispatch("refs/heads/j5/preview-1.2.3"), false],
     ["a feature branch", dispatch("refs/heads/j5code/some-feature"), false],
     ["a branch that only starts like j5/main", dispatch("refs/heads/j5/main-x"), false],
     ["a pull request ref", dispatch("refs/pull/12/merge"), false],
@@ -69,6 +82,28 @@ describe("mac-runner-guard.sh", () => {
     [
       "a pull_request event",
       { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "pull_request" },
+      false,
+    ],
+    [
+      "PR target",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "pull_request_target" },
+      false,
+    ],
+    ["a collaborator", { ...dispatch("refs/heads/j5/main"), GITHUB_ACTOR: "Other" }, false],
+    [
+      "a collaborator rerun",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_TRIGGERING_ACTOR: "Other" },
+      false,
+    ],
+    ["missing actor", { ...dispatch("refs/heads/j5/main"), GITHUB_ACTOR: "" }, false],
+    [
+      "missing initiator",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_TRIGGERING_ACTOR: "" },
+      false,
+    ],
+    [
+      "unexpected owner",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_REPOSITORY_OWNER: "Other" },
       false,
     ],
     ["a push", { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "push" }, false],
@@ -188,10 +223,75 @@ describe("parseArgs", () => {
   it.each([
     [[]],
     [["run"]],
+    [["vm", "start"]],
+    [["vm", "start", "abc123"]],
+    [["vm", "start", "a".repeat(40), "command"]],
+    [["vm", "stop", "base"]],
     [["start", "--jobs"]],
     [["start", "--jobs", "0"]],
     [["stop", "--jobs", "1"]],
   ])("refuses %j", (argv) => {
     assert.throws(() => parseArgs(argv), MacRunnerRefusal);
+  });
+});
+
+describe("owner-only VM controller", () => {
+  const sha = "a".repeat(40);
+  const { repo: canonical } = parseMacRunnerConfig({
+    path: "/cfg.json",
+    text: '{"ssh":"example"}',
+  });
+  const login = canonical.split("/")[0]!;
+  const owner = [login, canonical, "true", sha].join("\t");
+  const run = (identity: string, env: Record<string, string> = {}, repo?: string) => {
+    using folder = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "vm-"));
+    const path = (file: string) => NodePath.join(folder.path, file);
+    NodeFS.writeFileSync(path("config"), JSON.stringify({ ssh: "example", vmDir: "~/vm", repo }));
+    NodeFS.writeFileSync(path("gh"), '#!/bin/sh\nprintf "%s\\n" "$IDENTITY"\n', { mode: 0o755 });
+    NodeFS.writeFileSync(path("ssh"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$TRACE"\n', {
+      mode: 0o755,
+    });
+    const result = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "mac-runner.ts"), "vm", "start", sha],
+      {
+        env: {
+          PATH: folder.path,
+          J5_MAC_RUNNER_CONFIG: path("config"),
+          IDENTITY: identity,
+          TRACE: path("ssh.log"),
+          ...env,
+        },
+        encoding: "utf8",
+      },
+    );
+    return {
+      status: result.status,
+      ssh: NodeFS.existsSync(path("ssh.log")) ? NodeFS.readFileSync(path("ssh.log"), "utf8") : "",
+    };
+  };
+
+  it("refuses before SSH on an unverifiable owner, fork, Actions invocation or moved main", () => {
+    for (const result of [
+      run(""),
+      run(owner.replace(login, "Other")),
+      run(owner.replace("true", "false")),
+      run(owner.replace(canonical, "Other/repo")),
+      run(owner.replace(sha, "b".repeat(40))),
+      run(owner, { GITHUB_EVENT_NAME: "pull_request_target" }),
+      run(owner, { GITHUB_ACTIONS: "true" }),
+      run(owner, { GITHUB_TRIGGERING_ACTOR: "Other" }),
+      run(owner, {}, "Other/repo"),
+    ]) {
+      assert.strictEqual(result.status, 1);
+      assert.strictEqual(result.ssh, "");
+    }
+  });
+
+  it("hands only the approved SHA to the VM command", () => {
+    const result = run(owner);
+    assert.strictEqual(result.status, 0);
+    assert.include(result.ssh, "start " + sha);
+    assert.notInclude(result.ssh, "mac-runner-host");
   });
 });

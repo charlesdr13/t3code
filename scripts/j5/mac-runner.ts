@@ -25,6 +25,8 @@ export interface MacRunnerConfig {
   readonly ssh: string;
   /** The runner folder on the Mac; `~/` means the Mac user's home. */
   readonly runnerDir: string;
+  /** A separate, private directory for unsigned VMs. No default or fallback to a host job. */
+  readonly vmDir?: string;
   /** The `owner/name` repository whose jobs the runner takes, and the only one its guard accepts. */
   readonly repo: string;
 }
@@ -62,7 +64,7 @@ export function parseMacRunnerConfig(input: {
   }
   const settings = raw as Record<string, unknown>;
   for (const key of Object.keys(settings)) {
-    if (!["ssh", "runnerDir", "repo"].includes(key)) refuse(`${key} is not a setting`);
+    if (!["ssh", "runnerDir", "vmDir", "repo"].includes(key)) refuse(`${key} is not a setting`);
   }
   const string = (key: string) => {
     const value = settings[key];
@@ -73,28 +75,52 @@ export function parseMacRunnerConfig(input: {
   };
   const ssh = string("ssh") ?? refuse("ssh is required: the SSH destination for the Mac");
   if (ssh.startsWith("-")) refuse("ssh must be a destination, not an option");
+  const vmDir = string("vmDir");
   const runnerDir = string("runnerDir") ?? DEFAULT_RUNNER_DIR;
-  if (!(runnerDir.startsWith("/") || runnerDir.startsWith("~/")) || /['\n]/.test(runnerDir)) {
-    refuse("runnerDir must be an absolute path or start with ~/, without quotes");
+  for (const [key, dir] of [
+    ["runnerDir", runnerDir],
+    ["vmDir", vmDir],
+  ] as const) {
+    if (dir === undefined) continue;
+    if (!(dir.startsWith("/") || dir.startsWith("~/")) || /['\n]/.test(dir)) {
+      refuse(`${key} must be an absolute path or start with ~/, without quotes`);
+    }
+    if (dir === "/" || dir === "~/") refuse(`${key} must be a folder of its own`);
   }
-  if (runnerDir === "/" || runnerDir === "~/") refuse("runnerDir must be a folder of its own");
   const repo = string("repo") ?? DEFAULT_REPO;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) refuse("repo must look like owner/name");
-  return { path: input.path, ssh, runnerDir, repo };
+  return { path: input.path, ssh, runnerDir, repo, ...(vmDir ? { vmDir } : {}) };
 }
 
 /** The runner folder as a word for the Mac's shell, with `~/` meaning its home. */
 export const remotePath = (path: string) =>
   path.startsWith("~/") ? `"$HOME"/'${path.slice(2)}'` : `'${path}'`;
 
-export function parseArgs(argv: ReadonlyArray<string>): {
-  readonly command: "setup" | "start" | "stop" | "status";
-  readonly jobs: number;
-} {
+type VMCommand = {
+  readonly command: "vm";
+  readonly action: "start" | "stop" | "status";
+  readonly sha?: string;
+};
+
+export function parseArgs(argv: ReadonlyArray<string>):
+  | VMCommand
+  | {
+      readonly command: "setup" | "start" | "stop" | "status";
+      readonly jobs: number;
+    } {
   const [command, ...rest] = argv;
+  if (command === "vm") {
+    const [action, sha] = rest;
+    if (action === "start" && rest.length === 2 && sha && /^[0-9a-f]{40}$/.test(sha))
+      return { command, action, sha };
+    if ((action === "stop" || action === "status") && rest.length === 1) return { command, action };
+    throw new MacRunnerRefusal(
+      "Usage: node scripts/j5/mac-runner.ts vm start <full j5/main SHA> | vm stop | vm status",
+    );
+  }
   if (command !== "setup" && command !== "start" && command !== "stop" && command !== "status") {
     throw new MacRunnerRefusal(
-      "Usage: node scripts/j5/mac-runner.ts setup | start [--jobs N] | stop | status",
+      "Usage: node scripts/j5/mac-runner.ts setup | start [--jobs N] | stop | status | vm",
     );
   }
   let jobs = DEFAULT_JOBS;
@@ -161,6 +187,74 @@ function gh(args: ReadonlyArray<string>) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   return { ok: result.status === 0, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+// A public Actions queue cannot bind a JIT listener to one authorized job. Keep
+// the unsigned VM off that queue and bind its only job to the reviewed main tip.
+function authorizeVM(config: MacRunnerConfig, args: VMCommand) {
+  if (
+    config.repo !== DEFAULT_REPO ||
+    process.env.GITHUB_ACTIONS ||
+    process.env.GITHUB_REPOSITORY ||
+    process.env.GITHUB_REF ||
+    process.env.GITHUB_EVENT_NAME ||
+    process.env.GITHUB_ACTOR ||
+    process.env.GITHUB_TRIGGERING_ACTOR
+  )
+    throw new MacRunnerRefusal("VM jobs require a local owner session for " + DEFAULT_REPO + ".");
+  const [owner, name] = DEFAULT_REPO.split("/");
+  const result = gh([
+    "api",
+    "--hostname",
+    "github.com",
+    "graphql",
+    "-f",
+    `query=query {
+      viewer { login id }
+      repository(owner: "${owner}", name: "${name}") {
+        nameWithOwner owner { id }
+        ref(qualifiedName: "refs/heads/j5/main") { target { oid } }
+      }
+    }`,
+    "--jq",
+    ".data | [.viewer.login, .repository.nameWithOwner, (.viewer.id != null and .viewer.id == .repository.owner.id), .repository.ref.target.oid] | @tsv",
+  ]);
+  const [login, repo, ownsRepo, tip] = result.stdout.trim().split("\t");
+  if (!result.ok || login !== owner || repo !== DEFAULT_REPO || ownsRepo !== "true")
+    throw new MacRunnerRefusal("Could not authenticate the repository owner on github.com.");
+  if (args.action === "start" && (!args.sha || tip !== args.sha))
+    throw new MacRunnerRefusal("The approved commit must be the current j5/main tip.");
+}
+
+async function runVM(config: MacRunnerConfig, args: VMCommand) {
+  if (!config.vmDir) throw new MacRunnerRefusal("Set vmDir to the private VM directory first.");
+  authorizeVM(config, args);
+  const script = NodeFS.readFileSync(new URL("mac-runner-vm.py", import.meta.url));
+  // Keep stdin open as a lease. EOF, even after an abrupt controller exit, cancels the job.
+  const command = `/usr/bin/python3 -I -u -c 'import sys; exec(sys.stdin.buffer.read(${script.length}))' ${remotePath(config.vmDir)} ${args.action} ${args.sha ?? ""}`;
+  const child = NodeChildProcess.spawn(
+    "ssh",
+    ["-T", "-a", "-o", "ClearAllForwardings=yes", ...ssh(config, command)],
+    {
+      stdio: ["pipe", "inherit", "inherit"],
+    },
+  );
+  const cancel = () => {
+    child.stdin.end();
+  };
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  try {
+    child.stdin.on("error", () => child.stdin.destroy());
+    child.stdin.write(script);
+    return await new Promise<boolean>((resolve) => {
+      child.on("error", () => resolve(false));
+      child.on("close", (status) => resolve(status === 0));
+    });
+  } finally {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+  }
 }
 
 interface RegisteredRunner {
@@ -304,6 +398,8 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const config = loadConfig();
   switch (args.command) {
+    case "vm":
+      return runVM(config, args);
     case "setup":
       installMacFiles(config);
       return runOnMac(config, "setup");
