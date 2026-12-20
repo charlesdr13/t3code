@@ -68,7 +68,12 @@ The scheduler shares slots between runs, then interleaves jobs. Each sample rese
 
 All Codex workers share the same eval-only device login. Simultaneous token refreshes can invalidate it. On an authentication error the scheduler stops launching Codex samples across builders, drains those already running and retries one affected sample in a fresh process. Successful authentication restores parallel work. Failed attempts count as infrastructure errors and keep the same sample number on retry. Look for `codexAuth` on authentication failures and `codexAuthProbe: true` on the single recovery attempt in `results.jsonl`.
 
-If authentication fails again, `evals status` shows `codexHeld: true` and configured notifications alert affected builders. Claude work continues, including in mixed runs. Once only held work remains the run pauses. Sign in again once with `evals login-codex`, then run `evals resume "$run"` for each affected run, even if its Claude jobs are still running. Completed samples are preserved.
+Only a graded recovery attempt, pass or fail, restores parallel work automatically. Otherwise `evals status` shows `codexHeld: true` and configured notifications alert affected builders. Claude work continues, including in mixed runs. Once only held work remains the run pauses.
+
+- For `codexHold: "authentication"`, sign in again once with `evals login-codex`.
+- For `codexHold: "inconclusive"`, inspect the failed worker attempt and fix the underlying problem. A startup or transport failure leaves login status unknown.
+
+Then run `evals resume "$run"` for each affected run, even if its Claude jobs are still running. Completed samples are preserved.
 
 Neither ClickHouse nor J5 is required. The scheduler reads optional `~/.j5-evals/config.json` at startup. Omit unused entries. Use private credential files and HTTPS or loopback endpoints.
 

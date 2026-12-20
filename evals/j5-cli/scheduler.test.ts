@@ -116,8 +116,9 @@ it("recognizes terminal Codex login errors without classifying tool results or u
     assert.isUndefined(codexAuthFailure(error));
 });
 
-for (const persistent of [false, true]) {
-  it(`drains shared Codex work and probes once across builders before ${persistent ? "holding Codex only" : "restoring parallel dispatch"}`, async () => {
+it.each(["pass", "miss", "authentication", "transport", "startup"] as const)(
+  "drains shared Codex work and probes once across builders with outcome %s",
+  async (outcome) => {
     using f = fixture();
     const other = NodeCrypto.randomUUID();
     const otherDir = NodePath.join(f.root, other);
@@ -188,8 +189,14 @@ for (const persistent of [false, true]) {
     assert.equal(codex()[3]!.task.id, "check");
     assert.equal(codex()[3]!.task.sample, 1);
     assert.equal(codex()[3]!.task.attempt, 2);
-    if (persistent) {
-      codex()[3]!.gate.resolve(failure);
+    if (outcome !== "pass" && outcome !== "miss") {
+      if (outcome === "startup") codex()[3]!.gate.reject(new Error("Worker startup failed"));
+      else
+        codex()[3]!.gate.resolve(
+          outcome === "authentication"
+            ? failure
+            : { pass: false, durationMs: 1, error: "The turn ended failed after 0 tokens." },
+        );
       await held.promise;
       assert.sameMembers(notices, [f.runId, other]);
       assert.include(scheduler.handle("status", f.runId), { state: "running", codexHeld: true });
@@ -198,7 +205,13 @@ for (const persistent of [false, true]) {
       assert.lengthOf(codex(), 4);
       for (const run of paused) {
         assert.equal(run.state, "paused");
-        assert.include(status(run).warnings.join(" "), "evals login-codex");
+        const warning = status(run).warnings.join(" ");
+        assert.include(warning, "evals resume " + run.inputs.runId);
+        if (outcome === "authentication") assert.include(warning, "evals login-codex");
+        else {
+          assert.include(warning, "inconclusive");
+          assert.notInclude(warning, "login-codex");
+        }
         assert.equal(status(run).jobs.find((j) => j.harness === "codex")!.failed, 0);
         terminal.set(run.inputs.runId, Promise.withResolvers<Run>());
       }
@@ -207,7 +220,7 @@ for (const persistent of [false, true]) {
       restarted.handle("resume", f.runId);
       restarted.handle("resume", other);
     } else {
-      codex()[3]!.gate.resolve(pass);
+      codex()[3]!.gate.resolve({ ...pass, pass: outcome === "pass" });
       await parallel.promise;
       assert.isEmpty(notices);
       for (const a of codex().slice(4)) a.gate.resolve(pass);
@@ -222,22 +235,22 @@ for (const persistent of [false, true]) {
     );
     assert.lengthOf(
       rows.filter((row) => row.codexAuth),
-      persistent ? 3 : 2,
+      outcome === "authentication" ? 3 : 2,
     );
     assert.lengthOf(
-      rows.filter((row) => row.pass),
+      rows.filter((row) => row.error === undefined),
       7,
     );
     assert.lengthOf(claude(), 3);
     for (const dir of [f.dir, otherDir]) {
-      const graded = readRows(dir).filter((row) => row.pass);
+      const graded = readRows(dir).filter((row) => row.error === undefined);
       assert.equal(
         new Set(graded.map((row) => [row.jobId, row.id, row.sample].join("/"))).size,
         graded.length,
       );
     }
-  });
-}
+  },
+);
 it("drains on pause, resumes pending samples across restart and cancels without losing rows", async () => {
   using f = fixture();
   const gate = Promise.withResolvers<typeof pass>();

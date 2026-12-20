@@ -10,6 +10,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import {
   buildCodexTurnStartParams,
@@ -53,11 +54,11 @@ export const codexAuthFailure = (error: unknown): "unauthorized" | "refresh_fail
     return "refresh_failed";
 };
 type AuthFailure = NonNullable<ReturnType<typeof codexAuthFailure>>;
-export class CodexAuthError extends Error {
-  readonly classification: AuthFailure;
-  constructor(classification: AuthFailure) {
-    super("Codex authentication failed: " + classification);
-    this.classification = classification;
+export class CodexAuthError extends Schema.TaggedError<CodexAuthError>()("CodexAuthError", {
+  classification: Schema.Literals(["unauthorized", "refresh_failed"]),
+}) {
+  override get message() {
+    return "Codex authentication failed: " + this.classification;
   }
 }
 
@@ -121,7 +122,9 @@ const startAppServer = (env: NodeJS.ProcessEnv, configArgs: ReadonlyArray<string
       pending.delete(message.id);
       if (message.error) {
         const auth = codexAuthFailure(message.error.data) ?? codexAuthFailure(message.error);
-        waiter?.reject(auth ? new CodexAuthError(auth) : new Error(message.error.message));
+        waiter?.reject(
+          auth ? new CodexAuthError({ classification: auth }) : new Error(message.error.message),
+        );
       } else waiter?.resolve(message.result);
     }
   });

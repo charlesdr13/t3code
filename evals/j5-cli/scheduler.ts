@@ -39,13 +39,24 @@ export const createScheduler = (
 ) => {
   const runs: Active[] = [];
   const holdFile = NodePath.join(root, "codex-held");
-  let held = NodeFS.existsSync(holdFile);
+  let held: Run["codexHold"] = NodeFS.existsSync(holdFile)
+    ? NodeFS.readFileSync(holdFile, "utf8") === "inconclusive"
+      ? "inconclusive"
+      : "authentication"
+    : null;
+  let probing: Active | undefined;
   let recovering = false;
+  const hold = (reason: NonNullable<Run["codexHold"]>) => {
+    recovering = false;
+    probing = undefined;
+    held = reason;
+    atomic(holdFile, reason);
+  };
   const release = (run: Run) => {
-    if (!run.codexHeld) return;
+    if (!run.codexHold) return;
     NodeFS.rmSync(holdFile, { force: true });
-    held = false;
-    run.codexHeld = false;
+    held = null;
+    run.codexHold = null;
   };
   const pending = (run: Run, harness: Task["harness"]) =>
     run.jobs.some((j) => j.settings.harness === harness && j.cells.some((c) => !done(c)));
@@ -74,20 +85,21 @@ export const createScheduler = (
             : "completed";
     if (run.state !== "paused") {
       run.finishedAt = new Date().toISOString();
-      run.codexHeld = false;
+      run.codexHold = null;
     }
     save(run);
     notify(run, run.state === "paused" ? "paused" : "final");
     pump();
   };
   const settle = (run: Active) => {
-    if (run.codexHeld && run.state === "running" && !pending(run, "claude")) run.state = "pausing";
+    if (run.codexHold && run.state === "running" && !pending(run, "claude")) run.state = "pausing";
     if (!run.active.size && (run.state !== "running" || complete(run.jobs))) void finish(run);
   };
   const execute = async (
     { run, slot, cell, task }: NonNullable<ReturnType<typeof allocate<Active>>>,
     probe: boolean,
   ) => {
+    if (probe) probing = run;
     const startedAt = new Date().toISOString();
     let result: Result;
     try {
@@ -101,6 +113,12 @@ export const createScheduler = (
     }
     run.active.delete(slot);
     if (run.closing) return;
+    if (probe && result.unsupported)
+      result = {
+        ...result,
+        unsupported: false,
+        error: result.error ?? "Unsupported recovery attempt",
+      };
     const before = firstPass(run.jobs);
     const { model, harness, catalog, effort, id, jobId, sample, attempt, kind } = task;
     const row = {
@@ -125,13 +143,12 @@ export const createScheduler = (
     };
     append(run, row);
     record(cell, row);
-    if (probe) recovering = false;
-    if (harness === "codex" && result.codexAuth) {
-      if (probe) {
-        NodeFS.writeFileSync(holdFile, "");
-        held = true;
-      } else recovering = true;
-    }
+    if (probe) {
+      probing = undefined;
+      recovering = false;
+      if (result.codexAuth) hold("authentication");
+      else if (result.error !== undefined) hold("inconclusive");
+    } else if (harness === "codex" && result.codexAuth) recovering = true;
     run.recent.push(
       result.unsupported || result.codexAuth
         ? ""
@@ -152,6 +169,7 @@ export const createScheduler = (
     } else if (
       run.state === "running" &&
       result.error &&
+      !probe &&
       !result.codexAuth &&
       !result.unsupported &&
       (cell.errors - cell.authErrors >= 2 ||
@@ -166,11 +184,26 @@ export const createScheduler = (
     pump();
   };
   function pump() {
+    // If every affected sample was cancelled or paused, never substitute an unrelated sample.
+    if (
+      recovering &&
+      !runs.some(
+        (run) =>
+          [...run.active.values()].some((task) => task.harness === "codex") ||
+          (run.state === "running" &&
+            !run.codexHold &&
+            run.jobs.some(
+              (job) =>
+                job.settings.harness === "codex" && job.cells.some((cell) => cell.needsAuthRetry),
+            )),
+      )
+    )
+      hold("inconclusive");
     if (held) {
       for (const run of runs) {
-        if (run.closing || run.codexHeld || run.state !== "running" || !pending(run, "codex"))
+        if (run.closing || run.codexHold || run.state !== "running" || !pending(run, "codex"))
           continue;
-        run.codexHeld = true;
+        run.codexHold = held;
         save(run);
         notify(run, "Codex held");
         settle(run);
@@ -228,7 +261,7 @@ export const createScheduler = (
                 ? "stopped"
                 : "interrupted";
         if (run.state === "cancelled" || run.state === "stopped") {
-          run.codexHeld = false;
+          run.codexHold = null;
           run.finishedAt = new Date().toISOString();
           notify(run, "final");
         }
@@ -247,12 +280,13 @@ export const createScheduler = (
       }
       if (active?.closing) throw new Error("Draining workers. Check status.");
       if (command === "cancel" && active) {
+        if (probing === active) hold("inconclusive");
         active.state = "cancelling";
         save(active);
         void finish(active);
       } else if (command === "cancel" && ["paused", "interrupted"].includes(run.state)) {
         run.state = "cancelled";
-        run.codexHeld = false;
+        run.codexHold = null;
         run.finishedAt = new Date().toISOString();
         save(run);
         notify(run, "final");
@@ -260,7 +294,7 @@ export const createScheduler = (
         active.state = "pausing";
         save(active);
         settle(active);
-      } else if (command === "resume" && active?.state === "running" && active.codexHeld) {
+      } else if (command === "resume" && active?.state === "running" && active.codexHold) {
         release(active);
         save(active);
         pump();

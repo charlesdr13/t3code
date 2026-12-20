@@ -103,7 +103,7 @@ export type Runnable = {
   jobs: Jobs;
   active: Map<number, Task>;
   state: string;
-  codexHeld?: boolean;
+  codexHold?: string | null;
 };
 // Rotate equal allocations, giving a new run first claim on the next released slot.
 export const allocate = <R extends Runnable>(runs: R[], budget: Capacity, recovering = false) => {
@@ -111,22 +111,14 @@ export const allocate = <R extends Runnable>(runs: R[], budget: Capacity, recove
   if (active.length >= budget.host || active.length >= budget.haiku) return;
   const available = (h: ResolvedJob["harness"]) =>
     active.filter((t) => t.harness === h).length < (recovering && h === "codex" ? 1 : budget[h]);
-  const retryOnly =
-    recovering &&
-    runs.some(
-      (r) =>
-        r.state === "running" &&
-        !r.codexHeld &&
-        r.jobs.some((j) => j.settings.harness === "codex" && j.cells.some((c) => c.needsAuthRetry)),
-    );
   for (const run of runs.toSorted((a, b) => a.active.size - b.active.size)) {
     if (run.state !== "running") continue;
     for (const job of run.jobs) {
       if (!available(job.settings.harness)) continue;
-      if (job.settings.harness === "codex" && run.codexHeld) continue;
+      if (job.settings.harness === "codex" && run.codexHold) continue;
       let cell: Cell | undefined;
       for (const c of job.cells) {
-        if (job.settings.harness === "codex" && retryOnly && !c.needsAuthRetry) continue;
+        if (job.settings.harness === "codex" && recovering && !c.needsAuthRetry) continue;
         if (!c.busy && !done(c) && (!cell || priority(c) < priority(cell))) cell = c;
       }
       if (!cell) continue;

@@ -40,7 +40,7 @@ export type Run = {
   inputs: Inputs;
   state: State;
   reason: string | null;
-  codexHeld: boolean;
+  codexHold: "authentication" | "inconclusive" | null;
   finishedAt: string | null;
   jobs: ReturnType<typeof queue>;
   active: Map<number, Task>;
@@ -83,7 +83,7 @@ export const restore = (dir: string): Run => {
   }
   const status = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "status.json"), "utf8")) as Pick<
     Run,
-    "state" | "reason" | "finishedAt" | "codexHeld"
+    "state" | "reason" | "finishedAt" | "codexHold"
   >;
   return {
     dir,
@@ -93,7 +93,7 @@ export const restore = (dir: string): Run => {
     usage,
     shell,
     state: status.state,
-    codexHeld: status.codexHeld ?? false,
+    codexHold: status.codexHold ?? null,
     reason: status.reason,
     finishedAt: status.finishedAt,
   };
@@ -135,7 +135,7 @@ const timing = ({ inputs, finishedAt }: Run) => {
 
 const versionLabel = (version: string) => (version === "unknown" ? "unverified" : version);
 
-const warnings = ({ dir, inputs, codexHeld }: Run) => {
+const warnings = ({ dir, inputs, codexHold }: Run) => {
   const file = NodePath.join(dir, "warnings.log");
   const versions = inputs.plan.jobs.flatMap(({ jobId, harness, baseline }) => {
     const current = inputs.versions[harness];
@@ -145,7 +145,12 @@ const warnings = ({ dir, inputs, codexHeld }: Run) => {
       `${jobId} CLI ${prior} → ${current}. A CLI change may explain differences from baseline.`,
     ];
   });
-  if (codexHeld)
+  if (codexHold === "inconclusive")
+    versions.unshift(
+      "Codex recovery was inconclusive. Inspect the worker error, then run evals resume " +
+        inputs.runId,
+    );
+  if (codexHold === "authentication")
     versions.unshift(
       "Codex authentication failed. Sign in again with evals login-codex, then run evals resume " +
         inputs.runId,
@@ -159,7 +164,8 @@ export const status = (run: Run) => ({
   runId: run.inputs.runId,
   dir: run.dir,
   state: run.state,
-  codexHeld: run.codexHeld,
+  codexHold: run.codexHold,
+  codexHeld: !!run.codexHold,
   modelManifest: run.inputs.plan.modelManifest,
   reason: run.reason,
   finishedAt: run.finishedAt,
