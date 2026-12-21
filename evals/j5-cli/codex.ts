@@ -6,6 +6,7 @@
  * managed PreToolUse hook (codex-hook.mjs), which asks the runner for simulated output.
  */
 import type { PlaybookTrace } from "./playbook-grading.ts";
+import { j5CallName } from "./j5Results.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import { ProviderInstanceId } from "@t3tools/contracts";
@@ -312,7 +313,7 @@ export const runCodex = async (
           const call = mcpCalls.get(String(item.id));
           if (call !== undefined) {
             Object.assign(call, codexMcpCallResult(item));
-            if (call.tool === "j5_playbook_start" && !call.failed) {
+            if (j5CallName(call.tool, call.input) === "j5_playbook.start" && !call.failed) {
               playbookStartOffset ??= messages.join("\n").length;
               playbookStartCallCount ??= run.calls.length;
             }

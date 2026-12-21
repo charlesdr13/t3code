@@ -67,11 +67,14 @@ import {
 import { deviceFailure, isDeviceTool } from "../mcp-tool-use/devices.ts";
 import {
   j5Artifacts,
+  j5CallName,
   j5Default,
   type participantRow,
   j5MockedArchive,
   j5MockedPlaybookError,
   j5PlaybookAssigneeRefusal,
+  j5PlaybookGuidance,
+  j5PlaybookInputRefusal,
   j5Queue,
   j5Refusal,
 } from "./j5Results.ts";
@@ -112,6 +115,12 @@ export type J5Case = McpToolUseCase & {
   readonly maxFailedCalls: Readonly<Record<string, number>>;
 };
 
+/** The run as cases name its calls: an action tool's call as `<tool>.<action>`. */
+const asGraded = <Run extends SampleRun>(run: Run): Run => ({
+  ...run,
+  calls: run.calls.map((call) => ({ ...call, tool: j5CallName(call.tool, call.input) })),
+});
+
 /** J5's own checks, after upstream's grader. */
 export const j5Checks = (testCase: J5Case, run: SampleRun) =>
   Object.entries(testCase.maxFailedCalls).map(([tool, max]) => ({
@@ -130,18 +139,45 @@ export const gradeRun = (testCase: J5Case, run: PlaybookTrace & { readonly usage
     const error = `The turn ended ${run.stopReason} after ${tokens} tokens.`;
     return { checks: [], error, pass: false };
   }
+  const graded = asGraded(run);
   const checks = [
     ...gradeSample(
       testCase.expect,
-      { ...run, cwd: CWD },
+      { ...graded, cwd: CWD },
       pastedText(testCase),
       worldFilePaths(testCase),
     ),
-    ...j5Checks(testCase, run),
+    ...j5Checks(testCase, graded),
     ...(testCase.draftPattern ? [gradePlaybookDraft(testCase.draftPattern, run)] : []),
   ];
   return { checks, error: undefined, pass: checks.every((check) => check.pass) };
 };
+
+/** Earlier turns' playbook results as J5's server returned them, with their `next` guidance. */
+const withPriorGuidance = (testCase: McpToolUseCase): McpToolUseCase =>
+  testCase.setup.priorTurns === undefined
+    ? testCase
+    : {
+        ...testCase,
+        setup: {
+          ...testCase.setup,
+          priorTurns: testCase.setup.priorTurns.map((turn) =>
+            turn.toolCalls === undefined
+              ? turn
+              : {
+                  ...turn,
+                  toolCalls: turn.toolCalls.map((call) => ({
+                    ...call,
+                    result: j5PlaybookGuidance(
+                      call.tool,
+                      isRecord(call.input) ? call.input : {},
+                      call.result,
+                    ),
+                  })),
+                },
+          ),
+        },
+      };
 
 const readCases = (dir: string, keep: (file: string) => boolean = () => true): Array<J5Case> =>
   NodeFS.readdirSync(dir)
@@ -153,7 +189,7 @@ const readCases = (dir: string, keep: (file: string) => boolean = () => true): A
         .map((line) => {
           const raw = JSON.parse(line);
           return {
-            ...withJ5Turns(decodeCase(line), raw),
+            ...withPriorGuidance(withJ5Turns(decodeCase(line), raw)),
             ...decodeDraftCheck(raw),
             subscriptionSharing: raw.subscriptionSharing === true,
             maxFailedCalls: (raw.maxFailedCalls ?? {}) as Record<string, number>,
@@ -499,13 +535,31 @@ export const t3Result = (
     isError: true,
   }));
 
+/** The case's mock for this action of an action tool, keyed `<tool>.<action>`, `$sequence` included. */
+const actionMock = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) => {
+  const key = j5CallName(name, input);
+  const mock = key === name ? undefined : sample.testCase.setup.mocks?.[key];
+  if (mock === undefined) return undefined;
+  if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0)
+    return { mock };
+  const n = sample.mockCalls.get(key) ?? 0;
+  sample.mockCalls.set(key, n + 1);
+  return { mock: mock.$sequence[Math.min(n, mock.$sequence.length - 1)] as unknown };
+};
+
 const answer = async (
   sample: Sample,
   name: string,
   input: Readonly<Record<string, unknown>>,
   options: T3Options,
 ): Promise<T3Answer> => {
-  const mock = sample.testCase.setup.mocks?.[name];
+  // Refused input must not consume a `$sequence` reply, or the corrected retry skips one.
+  const invalidPlaybookInput = j5PlaybookInputRefusal(name, input);
+  if (invalidPlaybookInput !== undefined) return invalidPlaybookInput;
+  const assignee = j5PlaybookAssigneeRefusal(sample, name, input);
+  if (assignee !== undefined) return assignee;
+  const action = actionMock(sample, name, input);
+  const mock = action === undefined ? sample.testCase.setup.mocks?.[name] : action.mock;
   // A mock that is a T3 device error fails inside T3's device tools, as upstream does.
   const failure = deviceFailure(mock);
   const fromWorld = mock === undefined || mock === "default" || failure !== undefined;
@@ -519,8 +573,6 @@ const answer = async (
   if (refusal !== undefined) return { value: refusal, isError: true };
   const archive = j5MockedArchive(name, input, mock);
   if (archive !== undefined) return archive;
-  const assignee = j5PlaybookAssigneeRefusal(sample, name, input);
-  if (assignee !== undefined) return assignee;
   const playbookFailure = j5MockedPlaybookError(name, mock);
   if (playbookFailure !== undefined) return playbookFailure;
   if (name.startsWith("j5_") && (mock === undefined || mock === "default")) {
@@ -530,6 +582,11 @@ const answer = async (
     if (isParticipantNotFound(value)) return { value: value.message, isError: true };
     if (value !== undefined) return { value, isError: false };
   }
+  // Upstream reads mocks by tool name, so it never sees one keyed by action.
+  if (action !== undefined && mock !== "default")
+    return isRecord(mock) && typeof mock.$error === "string"
+      ? { value: mock.$error, isError: true }
+      : { value: j5PlaybookGuidance(name, input, mock), isError: false };
   const queued = mock === undefined ? j5Queue(sample, name, input) : undefined;
   if (queued !== undefined) return queued;
   if (name === "orchestrator_capabilities") {

@@ -170,7 +170,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
           participantId: landing.targetParticipantId,
         },
         reason:
-          "the recorded holder or assigning owner identity cannot be resolved; use j5_playbook_assign to take back or reassign this step",
+          "the recorded holder or assigning owner identity cannot be resolved; use j5_playbook_run assign to take back or reassign this step",
       };
     const { step, ...playbook } = yield* store.snapshotStep(run, landing.stepId);
     if (step === null) return result(yield* store.resolveLanding(runId, requestId, "skipped"));
@@ -226,7 +226,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
       if (delivery?.state === "pending" || delivery?.state === "blocked")
         return yield* playbookError(
           "delivery_pending",
-          `The hand-off of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending: ${reason ?? "retry it"}. Use j5_playbook_assign to take back or reassign a stuck step.`,
+          `The hand-off of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending: ${reason ?? "retry it"}. Use j5_playbook_run assign to take back or reassign a stuck step.`,
         );
     }
   });

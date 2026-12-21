@@ -138,7 +138,7 @@ describe("crew launch report", () => {
       playbook: { name: "review", title: "Review <a> change" },
     });
     assert.include(text, "playbook: review | Review &#60;a&#62; change\nroster:\n");
-    assert.notInclude(text, "j5_playbook_start");
+    assert.notInclude(text, "j5_playbook ");
     const plain = crewLaunchReportText({
       proposal,
       instance,

@@ -157,7 +157,7 @@ export const makePlaybookLibrary = Effect.gen(function* () {
     if (!(source ? FileStem : PLAYBOOK_NAME_PATTERN).test(stem))
       return yield* playbookError(
         "invalid_name",
-        "Choose a playbook name from j5_playbook_list: lowercase letters, digits, and hyphens.",
+        "Choose a playbook name from j5_playbook list: lowercase letters, digits, and hyphens.",
       );
     if (source)
       return {
@@ -170,7 +170,7 @@ export const makePlaybookLibrary = Effect.gen(function* () {
     if (!selected.entry)
       return yield* playbookError(
         "not_found",
-        `No playbook named ${stem} on this server. Use j5_playbook_list.`,
+        `No playbook named ${stem} on this server. Use j5_playbook list.`,
       );
     return {
       stem,
@@ -225,12 +225,12 @@ export const makePlaybookLibrary = Effect.gen(function* () {
       if (input.expectedDigest === undefined)
         return yield* playbookError(
           "already_exists",
-          "A playbook with this name already exists. Choose another name, or pass expectedDigest from j5_playbook_read to edit it.",
+          "A playbook with this name already exists. Choose another name, or pass expectedDigest from j5_playbook read to edit it.",
         );
       if (playbookDigest(current) !== input.expectedDigest)
         return yield* playbookError(
           "stale_digest",
-          "This playbook changed since you read it. Call j5_playbook_read again and reapply your edit.",
+          "This playbook changed since you read it. Read it again with j5_playbook read and reapply your edit.",
         );
       yield* writeFileStringAtomically({ filePath: filename, contents: input.yaml }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),

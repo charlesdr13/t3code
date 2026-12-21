@@ -6,15 +6,6 @@
     "j5_crew_seat",
     "j5_list_participants",
     "j5_list_personas",
-    "j5_playbook_assign",
-    "j5_playbook_back",
-    "j5_playbook_cancel",
-    "j5_playbook_complete",
-    "j5_playbook_current",
-    "j5_playbook_next",
-    "j5_playbook_revise",
-    "j5_playbook_save",
-    "j5_playbook_start",
     "j5_propose_crew",
     "j5_propose_persona",
     "j5_read_persona",
@@ -30,41 +21,48 @@
   ],
   "examples": [
     {
-      "tool": "j5_playbook_read",
+      "tool": "j5_playbook",
       "id": "read",
       "label": "Read a playbook",
-      "input": { "name": "release-notes" },
+      "input": { "action": "read", "name": "release-notes" },
       "expect": "success"
     },
     {
-      "tool": "j5_playbook_read",
+      "tool": "j5_playbook",
       "id": "missing",
       "label": "Missing playbook",
-      "input": { "name": "deploy" },
+      "input": { "action": "read", "name": "deploy" },
       "expect": "not_found"
     },
     {
-      "tool": "j5_playbook_read",
+      "tool": "j5_playbook",
       "id": "denied",
       "label": "No orchestration access",
-      "input": { "name": "release-notes" },
+      "input": { "action": "read", "name": "release-notes" },
       "fixture": "denied",
       "expect": "capability_denied"
     },
     {
-      "tool": "j5_playbook_list",
+      "tool": "j5_playbook",
       "id": "list",
       "label": "List playbooks",
-      "input": {},
+      "input": { "action": "list" },
       "expect": "success"
     },
     {
-      "tool": "j5_playbook_list",
+      "tool": "j5_playbook",
       "id": "empty",
       "label": "Empty library",
       "fixture": "empty",
-      "input": {},
+      "input": { "action": "list" },
       "expect": "success"
+    },
+    {
+      "tool": "j5_playbook_run",
+      "id": "no-run",
+      "label": "No run to recover",
+      "input": { "action": "current" },
+      "expect": "run_not_found"
     },
     {
       "tool": "j5_list_artifacts",

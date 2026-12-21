@@ -18,6 +18,8 @@ import { idleThreadProjection, liveThreadShell } from "../../../src/mcp/McpToolA
 import * as artifactService from "../../../src/mcp/ArtifactMcpService.ts";
 import { ArtifactWorkspace } from "../../../src/j5/artifacts/ArtifactWorkspace.ts";
 import { PlaybookStore } from "../../../src/j5/playbooks/PlaybookStore.ts";
+import { PlaybookCrewRelay } from "../../../src/j5/playbooks/PlaybookCrewRelay.ts";
+import { runJ5A2AMigrations } from "../../../src/j5/a2a/Migrations.ts";
 import { makePlaybookStoreForTests } from "../../../src/j5/playbooks/testFixtures.ts";
 
 const files = new Map([
@@ -79,6 +81,8 @@ steps:
 `,
     );
     const { stateDir } = yield* ServerConfig;
+    // Runs live in J5's ledger tables.
+    yield* runJ5A2AMigrations();
     const store = yield* makePlaybookStoreForTests;
     const projection = (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id)));
     const threads = Layer.mock(ThreadManagementService)({
@@ -89,6 +93,7 @@ steps:
     const services = Layer.mergeAll(
       threads,
       Layer.succeed(PlaybookStore, store),
+      Layer.mock(PlaybookCrewRelay)({ current: (owner, runId) => store.current(owner, runId) }),
       artifactService.layer.pipe(Layer.provide(Layer.merge(artifacts, threads))),
     );
     const calls = [];
@@ -98,8 +103,8 @@ steps:
       if (!registered) continue;
       if (
         ![
-          "j5_playbook_read",
-          "j5_playbook_list",
+          "j5_playbook",
+          "j5_playbook_run",
           "j5_list_artifacts",
           "j5_read_artifact",
           "j5_write_artifact",

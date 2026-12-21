@@ -440,13 +440,13 @@ it.effect("keeps thread-only tools refused for an outside agent, naming what it 
         "cannot ask the person",
       ],
       [
-        "j5_playbook_next",
-        { runId: "run:1", client_request_id: "next-1", expectedStepId: "step-1" },
+        "j5_playbook_run",
+        { action: "next", runId: "run:1", client_request_id: "next-1", expectedStepId: "step-1" },
         "j5_spawn_agent and brief it to run the playbook",
       ],
       [
-        "j5_playbook_start",
-        { name: "release", client_request_id: "start-1" },
+        "j5_playbook",
+        { action: "start", name: "release", client_request_id: "start-1" },
         "j5_spawn_agent and brief it to run the playbook",
       ],
     ] as const;
@@ -460,9 +460,9 @@ it.effect("keeps thread-only tools refused for an outside agent, naming what it 
     }
     // The reads that need a calling thread name the legal move at every level, read-only too.
     for (const [name, args] of [
-      ["j5_playbook_list", {}],
-      ["j5_playbook_read", { name: "release" }],
-      ["j5_playbook_current", {}],
+      ["j5_playbook", { action: "list" }],
+      ["j5_playbook", { action: "read", name: "release" }],
+      ["j5_playbook_run", { action: "current" }],
     ] as const) {
       const refused = yield* callAs("read-only", name, args);
       assert.isTrue(refused.isFailure, name);

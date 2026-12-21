@@ -11,6 +11,8 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { stateError } from "../../apps/server/src/j5/a2a/AgentCaller.ts";
@@ -25,7 +27,9 @@ import {
   A2AUrgencyRequiredError,
 } from "../../apps/server/src/j5/a2a/SendService.ts";
 import { playbookError } from "../../apps/server/src/j5/playbooks/definition.ts";
-import { PlaybookError } from "@t3tools/contracts/j5";
+import { PlaybookError, PlaybookStepResponse } from "@t3tools/contracts/j5";
+import { runGuidance } from "../../apps/server/src/j5/playbooks/runGuidance.ts";
+import { playbookTools } from "../../apps/server/src/j5/playbooks/mcp.ts";
 import type { Sample } from "./upstream.ts";
 
 const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
@@ -260,16 +264,60 @@ const MockedPlaybookError = Schema.Struct({
 });
 const decodeMockedPlaybookError = Schema.decodeUnknownSync(MockedPlaybookError);
 
+/** J5's action tools, which cases mock and grade per action as `<tool>.<action>`. */
+const J5_ACTION_TOOLS: ReadonlySet<string> = new Set(["j5_playbook", "j5_playbook_run"]);
+
+/** A call's name in a case: `j5_playbook.start` for an action tool, else the tool's own name. */
+export const j5CallName = (tool: string, input: unknown): string =>
+  J5_ACTION_TOOLS.has(tool) && isRecord(input) && typeof input.action === "string"
+    ? `${tool}.${input.action}`
+    : tool;
+
+const isPlaybookTool = (name: string) => name === "j5_playbook" || name === "j5_playbook_run";
+
+const decodePlaybookInput = new Map<string, (input: unknown) => Exit.Exit<unknown, unknown>>(
+  playbookTools.map((tool) => [
+    tool.name,
+    Schema.decodeUnknownExit(Schema.toCodecJson(tool.parametersSchema)),
+  ]),
+);
 /**
- * A `j5_playbook_*` mock of `{"$playbookError": {code, message, availableStepIds?}}` fails as J5's
+ * The server's refusal of playbook input its schema rejects. The advertised schema marks only
+ * `action` required, so a missing per-action field is refused at decoding, as here.
+ */
+export const j5PlaybookInputRefusal = (
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+): { readonly value: string; readonly isError: true } | undefined => {
+  const decoded = decodePlaybookInput.get(name)?.(input);
+  return decoded === undefined || Exit.isSuccess(decoded)
+    ? undefined
+    : { value: Cause.pretty(decoded.cause), isError: true };
+};
+
+const decodeStep = Schema.decodeUnknownOption(PlaybookStepResponse);
+/** A mocked run result with the `next` guidance J5's server adds to it. */
+export const j5PlaybookGuidance = (
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+  value: unknown,
+): unknown => {
+  if (!isPlaybookTool(name) || !isRecord(value) || "next" in value) return value;
+  const step = decodeStep(value);
+  if (step._tag === "None") return value;
+  const next = runGuidance(step.value, input.action === "start" || input.action === "current");
+  return next === undefined ? value : { ...value, next };
+};
+
+/**
+ * A playbook mock of `{"$playbookError": {code, message, availableStepIds?}}` fails as J5's
  * playbook tools do, with its own PlaybookError.
  */
 export const j5MockedPlaybookError = (
   name: string,
   mock: unknown,
 ): { readonly value: unknown; readonly isError: boolean } | undefined => {
-  if (!name.startsWith("j5_playbook_") || !isRecord(mock) || !("$playbookError" in mock))
-    return undefined;
+  if (!isPlaybookTool(name) || !isRecord(mock) || !("$playbookError" in mock)) return undefined;
   const { code, message, availableStepIds } = decodeMockedPlaybookError(mock.$playbookError);
   const error = playbookError(code, message, availableStepIds);
   return { value: encodePlaybookError(error), isError: true };
@@ -338,7 +386,7 @@ export const j5PlaybookAssigneeRefusal = (
   name: string,
   input: Readonly<Record<string, unknown>>,
 ): { readonly value: unknown; readonly isError: boolean } | undefined => {
-  if (!name.startsWith("j5_playbook_") || typeof input.assignee !== "string") return undefined;
+  if (!isPlaybookTool(name) || typeof input.assignee !== "string") return undefined;
   const row = listedParticipants(sample).find(
     ({ participant_id }) => participant_id === input.assignee,
   );
