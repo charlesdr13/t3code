@@ -52,6 +52,9 @@ const runGuard = (env: Record<string, string>, allowedRepo: string | null = REPO
 
 const dispatch = (ref: string) => ({
   GITHUB_REPOSITORY: REPO,
+  GITHUB_REPOSITORY_OWNER: "Owner",
+  GITHUB_ACTOR: "Owner",
+  GITHUB_TRIGGERING_ACTOR: "Owner",
   GITHUB_EVENT_NAME: "workflow_dispatch",
   GITHUB_REF: ref,
 });
@@ -60,8 +63,18 @@ describe("mac-runner-guard.sh", () => {
   it.each([
     ["j5/main", dispatch("refs/heads/j5/main"), true],
     ["a release branch", dispatch("refs/heads/j5/release-0.0.56"), true],
-    ["a preview branch", dispatch("refs/heads/j5/preview-connect"), true],
+    ["a preview branch", dispatch("refs/heads/j5/preview-1.2.3-4"), true],
     ["a release tag", dispatch("refs/tags/v0.0.56"), true],
+    ["a preview tag", dispatch("refs/tags/v1.2.3-preview.20250102.4"), true],
+    ["a nightly tag", dispatch("refs/tags/v1.2.3-nightly.20250102.4"), true],
+    ["a non-release tag", dispatch("refs/tags/v-test"), false],
+    ["a nested tag", dispatch("refs/tags/v1.2.3/foo"), false],
+    ["an RC tag", dispatch("refs/tags/v1.2.3-rc.1"), false],
+    ["a partial date", dispatch("refs/tags/v1.2.3-nightly.2025.1"), false],
+    ["an arbitrary preview", dispatch("refs/heads/j5/preview-test"), false],
+    ["an extra suffix", dispatch("refs/tags/v1.2.3-nightly.20250102.4-extra"), false],
+    ["a release prefix", dispatch("refs/heads/j5/release-test"), false],
+    ["an incomplete preview", dispatch("refs/heads/j5/preview-1.2.3"), false],
     ["a feature branch", dispatch("refs/heads/j5code/some-feature"), false],
     ["a branch that only starts like j5/main", dispatch("refs/heads/j5/main-x"), false],
     ["a pull request ref", dispatch("refs/pull/12/merge"), false],
@@ -69,6 +82,28 @@ describe("mac-runner-guard.sh", () => {
     [
       "a pull_request event",
       { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "pull_request" },
+      false,
+    ],
+    [
+      "PR target",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "pull_request_target" },
+      false,
+    ],
+    ["a collaborator", { ...dispatch("refs/heads/j5/main"), GITHUB_ACTOR: "Other" }, false],
+    [
+      "a collaborator rerun",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_TRIGGERING_ACTOR: "Other" },
+      false,
+    ],
+    ["missing actor", { ...dispatch("refs/heads/j5/main"), GITHUB_ACTOR: "" }, false],
+    [
+      "missing initiator",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_TRIGGERING_ACTOR: "" },
+      false,
+    ],
+    [
+      "unexpected owner",
+      { ...dispatch("refs/heads/j5/main"), GITHUB_REPOSITORY_OWNER: "Other" },
       false,
     ],
     ["a push", { ...dispatch("refs/heads/j5/main"), GITHUB_EVENT_NAME: "push" }, false],
@@ -149,6 +184,11 @@ describe("parseMacRunnerConfig", () => {
     ["bad JSON", "{", "is not valid JSON"],
     ["no ssh", "{}", "ssh is required"],
     ["an ssh option", JSON.stringify({ ssh: "-oProxyCommand=x" }), "not an option"],
+    [
+      "a provider on PATH",
+      JSON.stringify({ ssh: "m", vmSigningProvider: "provider" }),
+      "absolute executable",
+    ],
     ["an unknown key", JSON.stringify({ ssh: "m", host: "x" }), "host is not a setting"],
     [
       "a relative runner folder",
@@ -188,10 +228,179 @@ describe("parseArgs", () => {
   it.each([
     [[]],
     [["run"]],
+    [["vm", "start"]],
+    [["vm", "start", "abc123"]],
+    [["vm", "start", "a".repeat(40), "command"]],
+    [["vm", "sign", "a".repeat(40)]],
+    [["vm", "sign", "a".repeat(40), "other"]],
+    [["vm", "sign", "refs/heads/j5/main", "desktop"]],
+    [["vm", "stop", "base"]],
     [["start", "--jobs"]],
     [["start", "--jobs", "0"]],
     [["stop", "--jobs", "1"]],
   ])("refuses %j", (argv) => {
     assert.throws(() => parseArgs(argv), MacRunnerRefusal);
+  });
+});
+
+describe("owner-only VM controller", () => {
+  const sha = "a".repeat(40);
+  const { repo: canonical } = parseMacRunnerConfig({
+    path: "/cfg.json",
+    text: '{"ssh":"example"}',
+  });
+  const login = canonical.split("/")[0]!;
+  const owner = [login, canonical, "true", sha].join("\t");
+  const run = (
+    identity: string,
+    env: Record<string, string> = {},
+    repo?: string,
+    target?: string,
+  ) => {
+    using folder = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "vm-"));
+    const path = (file: string) => NodePath.join(folder.path, file);
+    NodeFS.writeFileSync(
+      path("config"),
+      JSON.stringify({
+        ssh: "example",
+        vmDir: "~/vm",
+        repo,
+        vmSigningProvider: target ? path("provider") : undefined,
+      }),
+    );
+    const executable = (name: string, script: string) =>
+      NodeFS.writeFileSync(path(name), "#!/bin/sh\n" + script, { mode: 0o755 });
+    executable(
+      "gh",
+      'if test -f "$TRACE" && test -n "$SECOND"; then echo "$SECOND"; else echo "$IDENTITY"; fi',
+    );
+    executable(
+      "ssh",
+      `
+      printf "%s\\n" "$@" > "$TRACE"
+      if test -n "$RECIPIENT"; then
+        head -c "$SCRIPT_BYTES" >/dev/null
+        echo "J5-RECIPIENT $RECIPIENT"
+        if read -r envelope; then echo "$envelope" > "$TRACE.sent"; fi
+      fi`,
+    );
+    executable(
+      "provider",
+      `
+      echo called > "$TRACE.provider"
+      echo "private fixture" >&2
+      cat > "$TRACE.pem"
+      case "$RESPONSE" in
+        plain) echo fixture | openssl cms -data_create -binary -outform DER ;;
+        cancel|valid|extra)
+          if test "$RESPONSE" = cancel; then kill -TERM "$PPID"; fi
+          echo fixture | openssl cms -encrypt -binary -aes256 -outform DER "$TRACE.pem"
+          if test "$RESPONSE" = extra; then echo fixture; fi ;;
+        *) echo "bad payload" ;;
+      esac`,
+    );
+
+    const result = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        NodePath.join(import.meta.dirname, "mac-runner.ts"),
+        "vm",
+        ...(target ? ["sign", sha, target] : ["start", sha]),
+      ],
+      {
+        env: {
+          PATH: `${folder.path}:${process.env.PATH ?? ""}`,
+          J5_MAC_RUNNER_CONFIG: path("config"),
+          IDENTITY: identity,
+          TRACE: path("ssh.log"),
+          SCRIPT_BYTES: String(
+            NodeFS.statSync(new URL("mac-runner-vm.py", import.meta.url)).size +
+              NodeFS.statSync(new URL("mac-runner-vm-sign.py", import.meta.url)).size,
+          ),
+          ...env,
+        },
+        encoding: "utf8",
+      },
+    );
+    return {
+      status: result.status,
+      sent: NodeFS.existsSync(path("ssh.log.sent")),
+      providerCalled: NodeFS.existsSync(path("ssh.log.provider")),
+      output: result.stdout + result.stderr,
+      ssh: NodeFS.existsSync(path("ssh.log")) ? NodeFS.readFileSync(path("ssh.log"), "utf8") : "",
+    };
+  };
+
+  it("refuses before SSH on an unverifiable owner, fork, Actions invocation or moved main", () => {
+    for (const result of [
+      run(""),
+      run(owner.replace(login, "Other")),
+      run(owner.replace("true", "false")),
+      run(owner.replace(canonical, "Other/repo")),
+      run(owner.replace(sha, "b".repeat(40))),
+      run(owner, { GITHUB_EVENT_NAME: "pull_request_target" }),
+      run(owner, { GITHUB_ACTIONS: "true" }),
+      run(owner, { GITHUB_TRIGGERING_ACTOR: "Other" }),
+      run(owner, {}, "Other/repo"),
+      run(owner, { GITHUB_ACTIONS: "true" }, undefined, "desktop"),
+      run(owner.replace(sha, "b".repeat(40)), {}, undefined, "cli"),
+    ]) {
+      assert.strictEqual(result.status, 1);
+      assert.strictEqual(result.ssh, "");
+    }
+  });
+
+  it("requires the guest to request credentials before a signed build can succeed", () => {
+    for (const target of ["desktop", "cli"]) {
+      const result = run(owner, {}, undefined, target);
+      assert.include(result.ssh, "sign " + sha + " " + target);
+      assert.strictEqual(result.status, 1);
+    }
+  });
+
+  it("checks main again before releasing credentials and silences provider errors", () => {
+    const cert = NodeChildProcess.execFileSync(
+      "openssl",
+      [
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-x509",
+        "-nodes",
+        "-keyout",
+        "/dev/null",
+        "-subj",
+        "/CN=job",
+        "-outform",
+        "DER",
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    ).toString("base64");
+    const moved = run(
+      owner,
+      { RECIPIENT: cert, SECOND: owner.replace(sha, "b".repeat(40)) },
+      undefined,
+      "desktop",
+    );
+    assert.strictEqual(moved.status, 1);
+    assert.isFalse(moved.providerCalled);
+    assert.include(moved.output, "current j5/main tip");
+    const invalid = run(owner, { RECIPIENT: cert }, undefined, "desktop");
+    assert.strictEqual(invalid.status, 1);
+    assert.isTrue(invalid.providerCalled);
+    assert.notInclude(invalid.output, "private fixture");
+    assert.notInclude(invalid.output, "bad payload");
+    for (const response of ["valid", "cancel", "plain", "extra"]) {
+      const result = run(owner, { RECIPIENT: cert, RESPONSE: response }, undefined, "desktop");
+      assert.strictEqual(result.sent, response === "valid", response);
+      assert.strictEqual(result.status, response === "valid" ? 0 : 1, response);
+    }
+  });
+
+  it("hands only the approved SHA to the VM command", () => {
+    const result = run(owner);
+    assert.strictEqual(result.status, 0);
+    assert.include(result.ssh, "start " + sha);
+    assert.notInclude(result.ssh, "mac-runner-host");
   });
 });

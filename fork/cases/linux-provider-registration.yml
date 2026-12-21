@@ -1,0 +1,10 @@
+what: Linux Cursor workers must register when the server launches them through ProcessLauncher.
+seam: Take upstream's ownership check and Linux regression test unchanged.
+home: apps/server/src/process/providerProcesses.ts
+decision: D57
+issue: 1787
+drop_when: the pin includes pingdotgg/t3code#42692 (v0.1.14)
+upstream: https://github.com/pingdotgg/t3code/pull/42692
+paths:
+  - apps/server/src/process/providerProcesses.ts
+  - apps/server/src/process/providerProcesses.test.ts

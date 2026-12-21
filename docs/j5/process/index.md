@@ -15,3 +15,5 @@ is deliberately not here: that lives in the operator's playbooks, outside the re
 - [Pull requests](pull-requests.md) — the PR checklist, explained.
 - [Editing upstream files](editing-upstream-files.md) — the shape of a J5 edit to a file upstream owns, and
   how to review one.
+- [Agent context and MCP tool design](agent-context.md) — where a rule an agent reads belongs, how J5's
+  MCP tools are shaped, and the eval bar for changing either.

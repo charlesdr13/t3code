@@ -6,9 +6,6 @@ export interface J5RuntimePolicy {
   readonly approvalPolicy?: unknown;
 }
 
-/** Definition writes have their own server-side policy check, unlike progress-only tools. */
-const J5_DEFINITION_WRITE_TOOLS: ReadonlyArray<string> = ["j5_playbook_save"];
-
 /**
  * The t3-code tools Codex and Claude pre-approve, so the roster gate stays the only human step.
  * Harnesses prompt for MCP tools not annotated read-only, and approval policy `never` (full access,
@@ -16,7 +13,6 @@ const J5_DEFINITION_WRITE_TOOLS: ReadonlyArray<string> = ["j5_playbook_save"];
  * whose handlers authorize each call, `j5_write_artifact`, and the Subagent verbs.
  */
 export const J5_PREAPPROVED_TOOLS: ReadonlyArray<string> = [
-  ...J5_DEFINITION_WRITE_TOOLS,
   "j5_send_message",
   "j5_list_participants",
   "j5_spawn_agent",
@@ -36,21 +32,13 @@ export const J5_PREAPPROVED_TOOLS: ReadonlyArray<string> = [
   "j5_stop_crew",
   "j5_archive_crew",
   "j5_clear_own_ask",
-  "j5_playbook_list",
-  "j5_playbook_read",
-  "j5_playbook_start",
-  "j5_playbook_current",
-  "j5_playbook_next",
-  "j5_playbook_back",
-  "j5_playbook_assign",
-  "j5_playbook_complete",
-  "j5_playbook_cancel",
-  "j5_playbook_revise",
+  "j5_playbook",
+  "j5_playbook_run",
 ];
 
 /**
- * Interactive modes pre-approve routine communication, owner-thread playbook progress, and Crew
- * staffing. A roster waits for the person unless the project's Crew approval is automatic, and
+ * Interactive modes pre-approve routine communication, owner-thread playbooks, and Crew staffing.
+ * `j5_playbook`'s save is a definition write the server allows only on an Owner's turn. A roster waits for the person unless the project's Crew approval is automatic, and
  * `j5_request_crew_member` adds a member directly, so a Supervised Captain can start a Full-access
  * custom member without review (Jackson accepted that, 2026-10-31).
  */
@@ -60,13 +48,8 @@ export const J5_COORDINATION_TOOLS: ReadonlyArray<string> = [
   "j5_propose_persona",
   "j5_propose_crew",
   "j5_request_crew_member",
-  "j5_playbook_start",
-  "j5_playbook_next",
-  "j5_playbook_back",
-  "j5_playbook_assign",
-  "j5_playbook_complete",
-  "j5_playbook_cancel",
-  "j5_playbook_revise",
+  "j5_playbook",
+  "j5_playbook_run",
 ];
 
 /** Full access without a policy counts as `never`; upstream's granular Codex policy asks nothing. */

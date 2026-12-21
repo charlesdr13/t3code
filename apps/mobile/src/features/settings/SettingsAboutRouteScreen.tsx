@@ -1,4 +1,5 @@
-import { T, useGT } from "gt-react-native";
+import { forkNotice } from "@t3tools/client-runtime/j5/forkNotice";
+import { T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
@@ -41,6 +42,7 @@ export function SettingsAboutRouteScreen() {
 }
 
 function AppSettingsSection() {
+  const messages = useMessages();
   const gt = useGT();
   const [checkState, setCheckState] = useState<{
     readonly state: AppUpdateCheckState;
@@ -128,7 +130,10 @@ function AppSettingsSection() {
   );
 
   return (
-    <SettingsSection title={gt("App", { $context: "settings section about this mobile app" })}>
+    <SettingsSection
+      title={gt("App", { $context: "settings section about this mobile app" })}
+      footer={messages(forkNotice)}
+    >
       <SettingsRow
         icon="internaldrive"
         label={gt("Client Storage")}

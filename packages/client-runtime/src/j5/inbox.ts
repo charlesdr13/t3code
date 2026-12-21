@@ -151,6 +151,7 @@ export const askWaitsForServerLine = (
 export function j5SourceNotice(
   source: J5ReadSource<unknown>,
   resolve: MFunctionType = mFallback,
+  guestNotice: "sharing" | "asks" = "sharing",
 ): string | null {
   const environment = source.environmentLabel;
   const saved = source.data !== null;
@@ -169,7 +170,11 @@ export function j5SourceNotice(
           : resolve(msg("{environment}: offline.", { environment }));
     case "unsupported":
       return source.guest === true
-        ? resolve(msg("{environment}: not shared with you.", { environment }))
+        ? resolve(
+            guestNotice === "asks"
+              ? msg("{environment}: you can't answer asks here.", { environment })
+              : msg("{environment}: not shared with you.", { environment }),
+          )
         : resolve(
             msg("{environment}: this server does not provide this J5 feature.", { environment }),
           );

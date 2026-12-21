@@ -709,7 +709,7 @@ it.effect("rejects first and last step movement and stale back or completion req
       }),
     );
     assert.equal(lastBoundary.code, "step_boundary");
-    assert.include(lastBoundary.message, "j5_playbook_complete");
+    assert.include(lastBoundary.message, "Use complete");
     assert.equal((yield* store.current(owner, run.runId)).currentStepId, "review");
     assert.equal(
       (yield* store.mutate(owner, {

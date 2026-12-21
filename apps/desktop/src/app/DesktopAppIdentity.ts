@@ -8,6 +8,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import { makeAboutPanel } from "../j5/aboutPanel.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
@@ -89,13 +90,14 @@ export const make = Effect.gen(function* () {
     Effect.provide(userDataContext),
   );
 
+  const setAboutPanelOptions = makeAboutPanel(electronApp.setAboutPanelOptions);
   const configure = Effect.gen(function* () {
     const commitHash = yield* resolveAboutCommitHash;
     // Electron strips spaces but keeps parentheses in its User-Agent token, breaking Turnstile in preview sessions.
     // J5: the production name carries no stage ("J5 Code"), so the display
     // name without its parentheses is used instead of upstream's base + stage.
     yield* electronApp.setName(environment.displayName.replace(/[()]/g, ""));
-    yield* electronApp.setAboutPanelOptions({
+    yield* setAboutPanelOptions({
       applicationName: environment.displayName,
       applicationVersion: environment.appVersion,
       version: Option.getOrElse(commitHash, () => "unknown"),

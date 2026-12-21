@@ -1,6 +1,7 @@
 import {
   LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS,
   PREVIOUS_PLAYBOOK_AUTHOR_INSTRUCTIONS,
+  CHECKPOINT_PLAYBOOK_AUTHOR_INSTRUCTIONS,
 } from "./playbookAuthorLegacy.ts";
 import type { AgentPersonaEditInput } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -134,7 +135,7 @@ describe("Playbook Author launch", () => {
   });
   it("always authors a shared definition through the save tool", () => {
     const target = playbookAuthorLaunch({ ...launch, workspace });
-    expect(target.input.message.text).toContain("j5_playbook_save");
+    expect(target.input.message.text).toContain("saving it with j5_playbook");
     expect(target.input.message.text).not.toContain(".j5/playbooks");
   });
 });
@@ -143,6 +144,7 @@ describe("saved Playbook Author instructions", () => {
   it.each([
     { version: "workspace", original: LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
     { version: "library", original: PREVIOUS_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
+    { version: "checkpoint", original: CHECKPOINT_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
     {
       version: "custom",
       original: `${LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS}\nMy custom rule.`,

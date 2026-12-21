@@ -1,0 +1,119 @@
+{
+  "legacy": [
+    "delegate_task",
+    "j5_archive_crew",
+    "j5_clear_own_ask",
+    "j5_crew_seat",
+    "j5_list_participants",
+    "j5_list_personas",
+    "j5_propose_crew",
+    "j5_propose_persona",
+    "j5_read_persona",
+    "j5_request_crew_member",
+    "j5_send_message",
+    "j5_spawn_agent",
+    "j5_stop_crew",
+    "orchestrator_capabilities",
+    "t3_attachment_prepare_upload",
+    "t3_queue",
+    "t3_thread_organize",
+    "t3_thread_transfer"
+  ],
+  "examples": [
+    {
+      "tool": "j5_playbook",
+      "id": "read",
+      "label": "Read a playbook",
+      "input": { "action": "read", "name": "release-notes" },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_playbook",
+      "id": "missing",
+      "label": "Missing playbook",
+      "input": { "action": "read", "name": "deploy" },
+      "expect": "not_found"
+    },
+    {
+      "tool": "j5_playbook",
+      "id": "denied",
+      "label": "No orchestration access",
+      "input": { "action": "read", "name": "release-notes" },
+      "fixture": "denied",
+      "expect": "capability_denied"
+    },
+    {
+      "tool": "j5_playbook",
+      "id": "list",
+      "label": "List playbooks",
+      "input": { "action": "list" },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_playbook",
+      "id": "empty",
+      "label": "Empty library",
+      "fixture": "empty",
+      "input": { "action": "list" },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_playbook_run",
+      "id": "no-run",
+      "label": "No run to recover",
+      "input": { "action": "current" },
+      "expect": "run_not_found"
+    },
+    {
+      "tool": "j5_list_artifacts",
+      "id": "page",
+      "label": "List notes",
+      "input": { "prefix": "notes/", "limit": 1 },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_list_artifacts",
+      "id": "empty",
+      "label": "No matches",
+      "input": { "prefix": "drafts/" },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_list_artifacts",
+      "id": "denied",
+      "label": "No artifact access",
+      "input": {},
+      "fixture": "denied",
+      "expect": "capability_denied"
+    },
+    {
+      "tool": "j5_read_artifact",
+      "id": "read",
+      "label": "Read a note",
+      "input": { "path": "notes/brief.md" },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_read_artifact",
+      "id": "missing",
+      "label": "Missing file",
+      "input": { "path": "notes/missing.md" },
+      "expect": "operation_failed"
+    },
+    {
+      "tool": "j5_write_artifact",
+      "id": "write",
+      "label": "Save a note",
+      "input": { "path": "notes/plan.md", "content": "Check the draft." },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_write_artifact",
+      "id": "denied",
+      "label": "No artifact access",
+      "input": { "path": "notes/plan.md", "content": "Check the draft." },
+      "fixture": "denied",
+      "expect": "capability_denied"
+    }
+  ]
+}

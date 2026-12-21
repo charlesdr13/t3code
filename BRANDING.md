@@ -7,6 +7,12 @@ homes, 040 for release archives and 041 for the service); `vp run fork:why <path
 case. `vp run fork:check` fails when a changed upstream file is in no case, and a change of the
 display name alone needs none.
 
+The [trademark policy](./TRADEMARK.md) covers upstream branding separately from its source
+license. Keep the attribution on the README, j5.codes and About screens in sync.
+
+**J5 Code is an unofficial fork of T3 Code.** It is not affiliated with, endorsed by, or
+maintained by T3 Tools, Inc.
+
 ## Canonical identity
 
 Fork-owned values live in `scripts/lib/j5-branding.ts`:
@@ -50,8 +56,12 @@ unchanged. For new copy in files upstream already had, use the `git grep` step i
 
 ## App icons
 
-- If upstream redraws its icon sources, keep J5's layers (each channel's `text.svg`, prod's
-  `background.svg`, dev's `annotations.svg`) and re-export. Generated files keep upstream's names.
+- Keep J5's boats and backgrounds when upstream redraws its icons. Run `vp run icons:export`
+  for iOS, Linux, Windows and web, and `vp run icons:export:android` for Android. Generated
+  files keep upstream's names.
+- Development uses solid sRGB `#205EBA` in Icon Composer and the same fill in Android's
+  `background.svg`. Nightly shares its [moonlit sea](assets/nightly/app-icon.icon/Assets/background.svg)
+  across platforms. Its 192pt canvas leaves 32pt on each side for Android's adaptive mask.
 - Each `text.svg` is plain `<path>` elements fitted around 64,64 in the 90×75pt box that
   `scripts/export-android-icons.ts` uses (`TEXT`), because that script lifts those paths for each
   channel's Android foreground.
@@ -61,6 +71,12 @@ unchanged. For new copy in files upstream already had, use the `git grep` step i
   824×824 at a 100px inset over a black drop shadow (alpha 0.3, 8px down, blur sigma 12). Icon
   Composer 27's "macOS pre-Tahoe" export comes out full-bleed, so `assets/README.md`'s recipe
   doesn't apply to them.
+
+### Widgets
+
+The iOS widget and Live Activity share the mobile `J5Wordmark` path in
+`apps/mobile/assets/widget/T3Mark.svg`. Keep the internal asset name and the transparent
+111×74 template canvas so both views can tint the mark in their existing frames.
 
 ## Deliberately unchanged upstream internals
 
@@ -142,14 +158,12 @@ unchanged. For new copy in files upstream already had, use the `git grep` step i
   J5's security policy. Keep both deleted when an advance changes them.
 - The device tools' state on a remote simulator host, `~/.t3/device`
   (`apps/server/src/device/sshDeviceScript.ts`, `SshDeviceHost.ts`).
-- The web app's install icons (`apps/web/public/icon-*.png`, `assets/*/…-web-icon-*`), which are
-  still renders of upstream's icon sources until J5's next icon export.
-- `t3.json`, its schema URL, the `refs/t3code/*` hidden refs, upstream's `README.md`,
+- `t3.json`, its schema URL, the `refs/t3code/*` hidden refs,
   `packaging/aur`, the Linux capture and keyring helpers (the Linux files in
   `apps/desktop/src/snapShot/`, `apps/desktop/gnome-extension/`, and `native/kde-snap-shot`,
   `native/hyprland-snap-shot` and `native/browser-secret`; J5 ships no Linux desktop build,
   register D19),
-  the iOS widget's `T3Mark` image asset, and developer scripts under `scripts/` and
+  and developer scripts under `scripts/` and
   `apps/server/scripts/`.
 
 ## Cloud and update posture

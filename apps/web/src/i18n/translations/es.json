@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "Este entorno no informa del estado de la ejecución activa.",
   "5b3fb2f0e043a321": "No se midió la hora de finalización de la última ejecución.",
   "1ac9db04d4363102": "Este entorno no está disponible. La ejecución y la actividad están desactualizadas.",
+  "9d4a2229d5294230": "J5 Code es una bifurcación no oficial de T3 Code. No está afiliado a T3 Tools, Inc. ni cuenta con su respaldo o mantenimiento.",
   "ad201867cf88ea59": "También nuevo en {product}",
   "f7944121479f6c92": "Los proyectos pueden abarcar varios repositorios. Los subagentes y los chats laterales se abren junto a su hilo, y la paleta de comandos incluye las acciones del hilo abierto. Resolver y posponer funcionan mientras una máquina está sin conexión, y hay mucho más.",
   "7b3aeff9b8ec73bd": "Un mejor inicio de sesión para tu equipo",
@@ -816,6 +817,7 @@
   "0d1c40d1a4680772": "{environment}: reconectando…",
   "d73e5cff8278c2d4": "{environment}: sin conexión (se muestran los resultados guardados).",
   "a8ddd10d2d0aa7e9": "{environment}: sin conexión.",
+  "fcc3dcaa252005f9": "{environment}: no puedes responder preguntas aquí.",
   "fa400a82d826e656": "{environment}: no se ha compartido contigo.",
   "dc23171dca35c6a0": "{environment}: este servidor no ofrece esta función de J5.",
   "3b007d4c9c1504d1": "{environment}: no se ha compartido contigo (se muestran los resultados guardados).",
@@ -996,8 +998,9 @@
   "6a7318efb5ede15e": "{count, plural, one {Quitar a {count} persona…} many {Quitar a {count} personas…} other {Quitar a {count} personas…}}",
   "dfe0d8f4725e0432": "{count, plural, one {¿Quitar a {count} persona? Se le quita todo su acceso, se cierra de inmediato la sesión de cada dispositivo emparejado a su nombre y sus enlaces sin usar dejan de funcionar. Sus mensajes conservan su nombre.} many {¿Quitar a {count} personas? Se les quita todo su acceso, se cierra de inmediato la sesión de cada dispositivo emparejado a su nombre y sus enlaces sin usar dejan de funcionar. Sus mensajes conservan sus nombres.} other {¿Quitar a {count} personas? Se les quita todo su acceso, se cierra de inmediato la sesión de cada dispositivo emparejado a su nombre y sus enlaces sin usar dejan de funcionar. Sus mensajes conservan sus nombres.}}",
   "30190dadcfafa988": "No se pudo confirmar tu cuenta, así que por ahora no puedes acceder a {server}.",
-  "bd5ca935a5391a84": "{host} no ha confirmado la cuenta {account}, así que por ahora no puedes acceder a {server}.",
-  "c159b93808e2e35d": "{host} no ha confirmado la cuenta {account} desde el {date}, así que por ahora no puedes acceder a {server}.",
+  "8989196445526e70": "{server} no pudo confirmar tu cuenta con su servidor J5 Connect, {host}.",
+  "63541f139fa4150c": "{server} no pudo confirmar tu cuenta con su servidor J5 Connect, {host}. No se ha confirmado {account}.",
+  "e41295d4710956a3": "{server} no pudo confirmar tu cuenta con su servidor J5 Connect, {host}. No se ha confirmado {account} desde el {date}.",
   "157cce583317edfe": "{server} no pudo confirmar tu cuenta",
   "5e304d7c68c3c67c": "Vuelve a iniciar sesión para confirmarla. Si eso no funciona, habla con un Propietario.",
   "2cf284a7b130b411": "Volver a iniciar sesión",
@@ -13588,6 +13591,39 @@
   "5fb4503cda004688": "No hay Guiones que coincidan.",
   "f779a72ee1ea05e0": "Elige un proyecto para ver sus Guiones.",
   "4afec7c7ad25bb11": "No se encontraron Perfiles de agente disponibles.",
+  "18776dddf0760f10": [
+    "¿Es la primera vez que usas J5 Code? Abre el enlace que imprime ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " en tu ordenador e introduce tu nombre cuando se te pida, o usa la aplicación de escritorio."
+  ],
+  "43b5f49469d9d47d": [
+    "Para conectar este navegador, ejecuta ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " en un terminal de ese ordenador, con el nombre que introdujiste. Si usas J5 Connect, ejecuta ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " con tu correo de inicio de sesión en su lugar."
+  ],
+  "f36f7b3101ec0a4e": "Elige «Añadir enlace de emparejamiento» abajo y luego «Añadir entorno». Pega la URL de emparejamiento que se imprime en «Host».",
   "c9f87c8a36c158ab": "Capitán. {title}",
   "e54d1315437e2513": "Equipos",
   "4fdb7d341b668e25": "Aprobar automáticamente nuevos Equipos",

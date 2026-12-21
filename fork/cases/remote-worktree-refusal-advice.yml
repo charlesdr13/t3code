@@ -1,0 +1,8 @@
+what: Linked worktree delegation stays unsupported, with advice naming J5's visible spawn tool.
+seam: RemoteDelegation passes upstream's refusal through remoteWorktreeRefusal, replacing only the launch advice.
+home: apps/server/src/j5/agents/remoteDelegationCopy.ts
+decision: D2
+issue: 1459
+drop_when: J5 exposes upstream's thread launch tool to agents, or upstream no longer names it in this refusal.
+paths:
+  - apps/server/src/peer/RemoteDelegation.ts

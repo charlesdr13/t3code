@@ -1,12 +1,12 @@
 ---
 import Document from "../components/Document.astro";
-import { CONTACT_EMAIL, GITHUB_REPOSITORY_URL, LICENSE_URL, T3_SITE_URL } from "../lib/site";
+import { CONTACT_EMAIL, GITHUB_REPOSITORY_URL, LICENSE_URL, NON_AFFILIATION, T3_SITE_URL } from "../lib/site";
 ---
 
 <Document
   title="Legal"
   description="J5 Code's license, its relationship to T3 Code, and whose terms apply to the services it connects to."
-  updated="2026-10-04"
+  updated="2026-12-16"
 >
   <p>
     J5 Code is open-source software maintained by Jackson Miller. It is free, and its source is at{" "}
@@ -22,9 +22,8 @@ import { CONTACT_EMAIL, GITHUB_REPOSITORY_URL, LICENSE_URL, T3_SITE_URL } from "
 
   <h2>T3 Code</h2>
   <p>
-    J5 Code is a fork of <a href={T3_SITE_URL} target="_blank" rel="noopener noreferrer">T3 Code</a>,
-    which is made by T3 Tools Inc. and also MIT licensed. J5 Code is an independent project: T3
-    Tools does not make, endorse, or support it.
+    J5 Code is an unofficial fork of{" "}
+    <a href={T3_SITE_URL} target="_blank" rel="noopener noreferrer">T3 Code</a>.{" "}{NON_AFFILIATION}
   </p>
   <p>
     T3 Connect and T3 Account are T3 Tools' hosted services. J5 Code does not run them, and J5 Code

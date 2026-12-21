@@ -30,6 +30,7 @@
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
     "check:changed": "node scripts/check-changed.ts",
+    "agent-text:check": "node apps/server/scripts/j5/agent-text/check.mjs",
     "fork:check": "node scripts/j5/check-fork-surface.ts",
     "fork:why": "node scripts/j5/fork-why.ts",
     "report:renders": "node scripts/render-metrics.ts",

@@ -467,7 +467,7 @@ const buildPlaybookStore = Effect.gen(function* () {
     if (!row)
       return yield* playbookError(
         "run_not_found",
-        "No playbook run was found. Use j5_playbook_list and j5_playbook_start.",
+        "No playbook run was found. Use j5_playbook list and start.",
       );
     if (row.owner_thread_id !== owner)
       return yield* playbookError(
@@ -816,7 +816,7 @@ const buildPlaybookStore = Effect.gen(function* () {
     if (!(yield* fs.exists(definitionPath)))
       return yield* playbookError(
         "not_found",
-        `No playbook named ${stem} on this server. Use j5_playbook_list.`,
+        `No playbook named ${stem} on this server. Use j5_playbook list.`,
       );
     const definition = yield* readDefinition(definitionPath);
     return {
@@ -1094,7 +1094,7 @@ const buildPlaybookStore = Effect.gen(function* () {
         if ("expectedStepId" in input && input.expectedStepId !== run.currentStepId) {
           return yield* playbookError(
             "step_conflict",
-            `Expected '${input.expectedStepId}', but the run is at '${run.currentStepId}'. Retrieve j5_playbook_current and use a new request ID.`,
+            `Expected '${input.expectedStepId}', but the run is at '${run.currentStepId}'. Read it with j5_playbook_run current and use a new request ID.`,
           );
         }
         let currentStepId = run.currentStepId;
@@ -1135,7 +1135,7 @@ const buildPlaybookStore = Effect.gen(function* () {
               return yield* playbookError(
                 "step_boundary",
                 input.operation === "next"
-                  ? "This is the last step. Call j5_playbook_complete when the work is finished."
+                  ? "This is the last step. Use complete when the work is finished."
                   : "This is the first step.",
                 ids,
               );
@@ -1153,7 +1153,7 @@ const buildPlaybookStore = Effect.gen(function* () {
         )
           return yield* playbookError(
             "invalid_assignee",
-            "A revision that keeps the current step and persona cannot change its holder. Use j5_playbook_assign.",
+            "A revision that keeps the current step and persona cannot change its holder. Use assign.",
           );
         const revised = input.operation === "revise" && encodeJson(oldStep) !== encodeJson(newStep);
         if (input.operation === "next" || input.operation === "complete")

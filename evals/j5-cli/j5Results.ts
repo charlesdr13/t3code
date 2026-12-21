@@ -4,8 +4,15 @@
  * and numbering as upstream's defaults, so a J5 case checks a spawned agent's link the way an
  * upstream case checks a launched thread's.
  */
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  ARTIFACT_LIST_DEFAULT_LIMIT,
+  ArtifactListInput,
+  EnvironmentId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { stateError } from "../../apps/server/src/j5/a2a/AgentCaller.ts";
@@ -20,7 +27,9 @@ import {
   A2AUrgencyRequiredError,
 } from "../../apps/server/src/j5/a2a/SendService.ts";
 import { playbookError } from "../../apps/server/src/j5/playbooks/definition.ts";
-import { PlaybookError } from "@t3tools/contracts/j5";
+import { PlaybookError, PlaybookStepResponse } from "@t3tools/contracts/j5";
+import { runGuidance } from "../../apps/server/src/j5/playbooks/runGuidance.ts";
+import { playbookTools } from "../../apps/server/src/j5/playbooks/mcp.ts";
 import type { Sample } from "./upstream.ts";
 
 const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
@@ -86,6 +95,7 @@ export const sendResult = (input: {
 });
 
 const MODIFIED_AT = "2026-01-01T12:00:00.000Z";
+const decodeArtifactListInput = Schema.decodeUnknownResult(ArtifactListInput);
 const byteLength = (text: string) => new TextEncoder().encode(text).byteLength;
 
 /**
@@ -100,12 +110,27 @@ export const j5Artifacts = (
   const store = sample.testCase.setup.world?.artifacts;
   if (!isRecord(store)) return undefined;
   if (name === "j5_list_artifacts") {
-    const entries = Object.entries(store).map(([path, content]) => ({
+    // Paged in path order as ArtifactMcpService.list pages it, after the tool's own decode.
+    const decoded = decodeArtifactListInput(input);
+    if (decoded._tag === "Failure") return { value: decoded.failure.message, isError: true };
+    const prefix = decoded.success.prefix?.replace(/^artifacts\//, "") ?? "";
+    const matching = Object.entries(store)
+      .filter(([path]) => path.startsWith(prefix))
+      .toSorted(([left], [right]) => left.localeCompare(right));
+    const cursor = decoded.success.cursor ?? 0;
+    const limit = decoded.success.limit ?? ARTIFACT_LIST_DEFAULT_LIMIT;
+    const entries = matching.slice(cursor, cursor + limit).map(([path, content]) => ({
       path,
       byteLength: byteLength(String(content)),
       modifiedAt: MODIFIED_AT,
     }));
-    return { value: { entries }, isError: false };
+    const end = cursor + entries.length;
+    const page = {
+      entries,
+      next_cursor: end < matching.length ? end : null,
+      total: matching.length,
+    };
+    return { value: page, isError: false };
   }
   if (name !== "j5_read_artifact") return undefined;
   const path = String(input.path).replace(/^artifacts\//, "");
@@ -239,16 +264,60 @@ const MockedPlaybookError = Schema.Struct({
 });
 const decodeMockedPlaybookError = Schema.decodeUnknownSync(MockedPlaybookError);
 
+/** J5's action tools, which cases mock and grade per action as `<tool>.<action>`. */
+const J5_ACTION_TOOLS: ReadonlySet<string> = new Set(["j5_playbook", "j5_playbook_run"]);
+
+/** A call's name in a case: `j5_playbook.start` for an action tool, else the tool's own name. */
+export const j5CallName = (tool: string, input: unknown): string =>
+  J5_ACTION_TOOLS.has(tool) && isRecord(input) && typeof input.action === "string"
+    ? `${tool}.${input.action}`
+    : tool;
+
+const isPlaybookTool = (name: string) => name === "j5_playbook" || name === "j5_playbook_run";
+
+const decodePlaybookInput = new Map<string, (input: unknown) => Exit.Exit<unknown, unknown>>(
+  playbookTools.map((tool) => [
+    tool.name,
+    Schema.decodeUnknownExit(Schema.toCodecJson(tool.parametersSchema)),
+  ]),
+);
 /**
- * A `j5_playbook_*` mock of `{"$playbookError": {code, message, availableStepIds?}}` fails as J5's
+ * The server's refusal of playbook input its schema rejects. The advertised schema marks only
+ * `action` required, so a missing per-action field is refused at decoding, as here.
+ */
+export const j5PlaybookInputRefusal = (
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+): { readonly value: string; readonly isError: true } | undefined => {
+  const decoded = decodePlaybookInput.get(name)?.(input);
+  return decoded === undefined || Exit.isSuccess(decoded)
+    ? undefined
+    : { value: Cause.pretty(decoded.cause), isError: true };
+};
+
+const decodeStep = Schema.decodeUnknownOption(PlaybookStepResponse);
+/** A mocked run result with the `next` guidance J5's server adds to it. */
+export const j5PlaybookGuidance = (
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+  value: unknown,
+): unknown => {
+  if (!isPlaybookTool(name) || !isRecord(value) || "next" in value) return value;
+  const step = decodeStep(value);
+  if (step._tag === "None") return value;
+  const next = runGuidance(step.value, input.action === "start" || input.action === "current");
+  return next === undefined ? value : { ...value, next };
+};
+
+/**
+ * A playbook mock of `{"$playbookError": {code, message, availableStepIds?}}` fails as J5's
  * playbook tools do, with its own PlaybookError.
  */
 export const j5MockedPlaybookError = (
   name: string,
   mock: unknown,
 ): { readonly value: unknown; readonly isError: boolean } | undefined => {
-  if (!name.startsWith("j5_playbook_") || !isRecord(mock) || !("$playbookError" in mock))
-    return undefined;
+  if (!isPlaybookTool(name) || !isRecord(mock) || !("$playbookError" in mock)) return undefined;
   const { code, message, availableStepIds } = decodeMockedPlaybookError(mock.$playbookError);
   const error = playbookError(code, message, availableStepIds);
   return { value: encodePlaybookError(error), isError: true };
@@ -298,6 +367,39 @@ export const participantRow = (member: { id: string; name: string; threadId: str
   display_name: member.name,
 });
 
+/** The agents and people the case's world lists, with the agents spawned during the sample. */
+const listedParticipants = (sample: Sample) => {
+  const directory = sample.testCase.setup.mocks?.j5_list_participants;
+  const listed =
+    isRecord(directory) && Array.isArray(directory.participants)
+      ? directory.participants
+      : defaultParticipants;
+  return [...listed, ...sample.additionalParticipants].filter(isRecord);
+};
+
+/**
+ * J5's refusal of a playbook hand-off to an agent the world doesn't list, as PlaybookStore's
+ * resolveHolder refuses one that isn't a local participant (a delegate_task child never is).
+ */
+export const j5PlaybookAssigneeRefusal = (
+  sample: Sample,
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+): { readonly value: unknown; readonly isError: boolean } | undefined => {
+  if (!isPlaybookTool(name) || typeof input.assignee !== "string") return undefined;
+  const row = listedParticipants(sample).find(
+    ({ participant_id }) => participant_id === input.assignee,
+  );
+  const message =
+    row === undefined || !isRecord(row.participant) || row.participant.kind !== "agent"
+      ? `Participant ${input.assignee} is not an active local agent in the owner's project.`
+      : row.self === true
+        ? "Omit assignee to keep the step with its owner."
+        : undefined;
+  if (message === undefined) return undefined;
+  return { value: encodePlaybookError(playbookError("invalid_assignee", message)), isError: true };
+};
+
 /** J5's result for one of its own tools, or undefined for a tool this file does not cover. */
 export const j5Default = (
   sample: Sample,
@@ -329,16 +431,7 @@ export const j5Default = (
       };
     }
     case "j5_send_message": {
-      const directory = sample.testCase.setup.mocks?.j5_list_participants;
-      const listed =
-        isRecord(directory) && Array.isArray(directory.participants)
-          ? directory.participants
-          : defaultParticipants;
-      if (
-        ![...listed, ...sample.additionalParticipants].some(
-          (row) => isRecord(row) && row.participant_id === input.to,
-        )
-      ) {
+      if (!listedParticipants(sample).some((row) => row.participant_id === input.to)) {
         return new A2AParticipantNotFoundError({ participantId: String(input.to) });
       }
       const n = sample.nextTask++;

@@ -4,11 +4,7 @@
  * upstream's own text changes here by hand; Subagent, Peer Agent, Crew and playbook text is J5's.
  */
 import { AGENT_INVOCATION_INSTRUCTIONS } from "./agentInvocationInstructions.ts";
-import {
-  PLAYBOOK_INSTRUCTIONS,
-  PLAYBOOK_LIBRARY_INSTRUCTIONS,
-  PLAYBOOK_SELECTION_INSTRUCTIONS,
-} from "./playbookInstructions.ts";
+import { PLAYBOOK_INSTRUCTIONS } from "./playbookInstructions.ts";
 
 /**
  * Codex delivers each section as its own context entry and cuts the middle out of any entry over
@@ -17,7 +13,7 @@ import {
 export const j5OrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## J5 Code orchestration
 
-${PLAYBOOK_SELECTION_INSTRUCTIONS}
+${PLAYBOOK_INSTRUCTIONS}
 
 The \`t3-code\` MCP server provides app-owned orchestration. An explicit request for a Crew, a Peer Agent or a subagent gets that mechanism; a word mentioned in passing, or in quoted text, is not a request. A request for a crew must go through \`j5_propose_crew\` and the app's human roster approval: never substitute provider-native Subagents, \`delegate_task\` or \`j5_spawn_agent\` for it${
     nativeSubagents
@@ -57,12 +53,6 @@ You may reassess in the middle of the work, for example by starting a Crew once 
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Pass its \`secretRef\` to a J5 tool. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Use \`j5_write_artifact\` for durable, user-consumable planning outputs that should remain available across threads and agents in the project, such as plans, specifications, diagrams, and research notes. Use \`j5_list_artifacts\` and \`j5_read_artifact\` to access existing artifacts. Do not use artifacts for source code, build output, logs, temporary scratch files, or ordinary repository documentation. Refer to a saved artifact in chat by the logical path returned by \`j5_write_artifact\` (for example \`artifacts/plan.md\`) so J5 opens it in the Artifacts panel. In a \`j5_send_message\` too, write it in backticks or as a Markdown link: bare text is not a link. J5 stores artifacts in application data, outside the repository. Artifacts under \`handoffs/\` are versioned: rewriting one adds your content as a new version at the top of the same file rather than replacing it, and reading it back returns a versions header followed by every kept version, newest first.
 - J5 tools may load late. Try the name once before you call it absent.`,
-  `Owning a playbook run
-
-${PLAYBOOK_INSTRUCTIONS.trim()}`,
-  `Working with saved playbooks
-
-${PLAYBOOK_LIBRARY_INSTRUCTIONS.trim()}`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart, and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description does not show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send, or use elsewhere: a \`.png\` file and its path, never \`html_render\`.

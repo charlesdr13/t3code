@@ -6,6 +6,7 @@ import { CheckIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, CLI_COMMAND, DESKTOP_DOWNLOAD_URL } from "~/branding";
+import { HostedPairingGuidance } from "../j5/connection/HostedPairingGuidance";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
@@ -132,9 +133,10 @@ function PairingSteps() {
   return (
     <>
       <SetupStep number={1}>
-        <RunOnComputer command={`${CLI_COMMAND} pair --person "<your name>"`} />
+        <RunOnComputer command={CLI_COMMAND} />
       </SetupStep>
       <SetupStep number={2}>
+        <HostedPairingGuidance />
         <Button render={<Link to="/settings/connections" />} size="sm">
           <T>Add pairing link</T>
         </Button>

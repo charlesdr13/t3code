@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The self-hosted Mac's job-started hook (ACTIONS_RUNNER_HOOK_JOB_STARTED in the
 # runner's .env, so no workflow can skip it). The runner signs as its owner and
-# the repository is public, so it ends every job that isn't a manual dispatch of
+# the repository is public, so it ends every job that isn't the owner's manual dispatch of
 # the configured repository on a release ref. Written for macOS's bash 3.2.
 set -euo pipefail
 
@@ -40,8 +40,12 @@ ref="${GITHUB_REF:-}"
 
 [[ "$repository" == "$allowed_repo" ]] || refuse "repository '$repository' is not $allowed_repo"
 [[ "$event" == "workflow_dispatch" ]] || refuse "event '$event' is not workflow_dispatch"
-case "$ref" in
-  refs/heads/j5/main | refs/heads/j5/release-* | refs/heads/j5/preview-* | refs/tags/v*) ;;
-  *) refuse "ref '$ref' is not j5/main, a j5/release-* or j5/preview-* branch, or a v* tag" ;;
-esac
+owner="${allowed_repo%%/*}"
+[[ -n "$owner" && "${GITHUB_REPOSITORY_OWNER:-}" == "$owner" ]] || refuse "unexpected repository owner"
+[[ "${GITHUB_ACTOR:-}" == "$owner" && "${GITHUB_TRIGGERING_ACTOR:-}" == "$owner" ]] ||
+  refuse "only the repository owner can dispatch or re-run this job"
+version='[0-9]+[.][0-9]+[.][0-9]+'
+branch="^refs/heads/j5/(main|release-$version|preview-$version-[0-9]+)$"
+tag="^refs/tags/v$version(-(preview|nightly)[.][0-9]{8}[.][0-9]+)?$"
+[[ "$ref" =~ $branch || "$ref" =~ $tag ]] || refuse "ref '$ref' is not a release ref"
 echo "The self-hosted Mac accepts $event of $repository on $ref."

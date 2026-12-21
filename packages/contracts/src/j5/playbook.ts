@@ -253,7 +253,7 @@ export const PlaybookReadResponse = Schema.Struct({
   description: Text,
   steps: Schema.Array(PlaybookStep),
   warnings: Schema.Array(PlaybookWarning),
-  /** Where the definition lives, and its content digest for an edit through j5_playbook_save. */
+  /** Where the definition lives, and its content digest for an edit through a save. */
   source: Schema.optionalKey(PlaybookSource),
   digest: Schema.optionalKey(PlaybookDigest),
 });

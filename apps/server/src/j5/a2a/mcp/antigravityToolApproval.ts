@@ -11,9 +11,6 @@ export const J5_ANTIGRAVITY_READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "j5_list_participants",
   "j5_list_personas",
   "j5_read_persona",
-  "j5_playbook_list",
-  "j5_playbook_read",
-  "j5_playbook_current",
   "j5_list_artifacts",
   "j5_read_artifact",
 ];

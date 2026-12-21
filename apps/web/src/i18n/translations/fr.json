@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "Cet environnement ne fournit pas le statut de l’exécution active.",
   "5b3fb2f0e043a321": "Aucune heure de fin n’a été mesurée pour la dernière exécution.",
   "1ac9db04d4363102": "Cet environnement est indisponible. L’état d’exécution et l’activité ne sont pas à jour.",
+  "9d4a2229d5294230": "J5 Code est un fork non officiel de T3 Code. Il n’est pas affilié à T3 Tools, Inc., qui ne le cautionne pas et n’en assure pas la maintenance.",
   "ad201867cf88ea59": "Autres nouveautés de {product}",
   "f7944121479f6c92": "Les projets peuvent couvrir plusieurs dépôts. Les sous-agents et les discussions annexes s’ouvrent à côté de leur fil, et la palette de commandes propose les actions du fil ouvert. Clore et reporter fonctionnent pendant qu’une machine est hors ligne, et il y a bien plus encore.",
   "7b3aeff9b8ec73bd": "Une meilleure connexion pour votre équipe",
@@ -816,6 +817,7 @@
   "0d1c40d1a4680772": "{environment} : reconnexion…",
   "d73e5cff8278c2d4": "{environment} : hors ligne (résultats enregistrés affichés).",
   "a8ddd10d2d0aa7e9": "{environment} : hors ligne.",
+  "fcc3dcaa252005f9": "{environment} : vous ne pouvez pas répondre aux questions ici.",
   "fa400a82d826e656": "{environment} : non partagé avec vous.",
   "dc23171dca35c6a0": "{environment} : ce serveur ne propose pas cette fonctionnalité J5.",
   "3b007d4c9c1504d1": "{environment} : non partagé avec vous (résultats enregistrés affichés).",
@@ -996,8 +998,9 @@
   "6a7318efb5ede15e": "{count, plural, one {Retirer {count} personne…} many {Retirer {count} personnes…} other {Retirer {count} personnes…}}",
   "dfe0d8f4725e0432": "{count, plural, one {Retirer {count} personne ? Tous ses accès sont retirés, tous les appareils appairés à son nom sont déconnectés immédiatement et ses liens inutilisés cessent de fonctionner. Ses messages restent à son nom.} many {Retirer {count} personnes ? Tous leurs accès sont retirés, tous les appareils appairés à leurs noms sont déconnectés immédiatement et leurs liens inutilisés cessent de fonctionner. Leurs messages restent à leurs noms.} other {Retirer {count} personnes ? Tous leurs accès sont retirés, tous les appareils appairés à leurs noms sont déconnectés immédiatement et leurs liens inutilisés cessent de fonctionner. Leurs messages restent à leurs noms.}}",
   "30190dadcfafa988": "Votre compte n’a pas pu être confirmé. Vous ne pouvez donc pas accéder à {server} pour l’instant.",
-  "bd5ca935a5391a84": "{host} n’a pas confirmé {account}. Vous ne pouvez donc pas accéder à {server} pour l’instant.",
-  "c159b93808e2e35d": "{host} n’a pas confirmé {account} depuis le {date}. Vous ne pouvez donc pas accéder à {server} pour l’instant.",
+  "8989196445526e70": "{server} n’a pas pu confirmer votre compte auprès de son serveur J5 Connect, {host}.",
+  "63541f139fa4150c": "{server} n’a pas pu confirmer votre compte auprès de son serveur J5 Connect, {host}. Le compte {account} n’a pas été confirmé.",
+  "e41295d4710956a3": "{server} n’a pas pu confirmer votre compte auprès de son serveur J5 Connect, {host}. Le compte {account} n’a pas été confirmé depuis le {date}.",
   "157cce583317edfe": "{server} n’a pas pu confirmer votre compte",
   "5e304d7c68c3c67c": "Reconnectez-vous pour le confirmer. Si cela ne fonctionne pas, parlez-en à un Propriétaire.",
   "2cf284a7b130b411": "Se reconnecter",
@@ -13593,6 +13596,39 @@
   "5fb4503cda004688": "Aucun Scénario correspondant.",
   "f779a72ee1ea05e0": "Choisissez un projet pour voir ses Scénarios.",
   "4afec7c7ad25bb11": "Aucune Persona disponible.",
+  "18776dddf0760f10": [
+    "Vous utilisez J5 Code pour la première fois ? Ouvrez le lien affiché par ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur votre ordinateur et saisissez votre nom quand il vous est demandé, ou utilisez l’application de bureau."
+  ],
+  "43b5f49469d9d47d": [
+    "Pour connecter ce navigateur, exécutez ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " dans un terminal sur cet ordinateur, avec le nom que vous avez saisi. Si vous utilisez J5 Connect, exécutez plutôt ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " avec votre adresse e-mail de connexion."
+  ],
+  "f36f7b3101ec0a4e": "Choisissez « Ajouter un lien d’appairage » ci-dessous, puis « Ajouter un environnement ». Collez l’URL d’appairage affichée dans « Hôte ».",
   "c9f87c8a36c158ab": "Capitaine. {title}",
   "e54d1315437e2513": "Équipes",
   "4fdb7d341b668e25": "Approuver automatiquement les nouvelles Équipes",

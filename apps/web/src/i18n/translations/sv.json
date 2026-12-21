@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "Den här miljön rapporterar inte status för den aktiva körningen.",
   "5b3fb2f0e043a321": "Den senaste körningen har ingen uppmätt sluttid.",
   "1ac9db04d4363102": "Den här miljön är otillgänglig. Körningsstatus och aktivitet är inte aktuella.",
+  "9d4a2229d5294230": "J5 Code är en inofficiell förgrening av T3 Code. Projektet har ingen koppling till T3 Tools, Inc. och varken stöds eller underhålls av företaget.",
   "ad201867cf88ea59": "Också nytt från {product}",
   "f7944121479f6c92": "Projekt kan omfatta flera repon. Subagenter och sidochattar öppnas bredvid sin tråd, och kommandopaletten har den öppna trådens åtgärder. Markera som klar och snooza fungerar medan en dator är offline, och det finns mycket mer.",
   "7b3aeff9b8ec73bd": "En bättre inloggning för ditt team",
@@ -816,6 +817,7 @@
   "0d1c40d1a4680772": "{environment}: återansluter…",
   "d73e5cff8278c2d4": "{environment}: offline (visar sparade resultat).",
   "a8ddd10d2d0aa7e9": "{environment}: offline.",
+  "fcc3dcaa252005f9": "{environment}: du kan inte svara på frågor här.",
   "fa400a82d826e656": "{environment}: delas inte med dig.",
   "dc23171dca35c6a0": "{environment}: den här servern tillhandahåller inte den här J5-funktionen.",
   "3b007d4c9c1504d1": "{environment}: delas inte med dig (visar sparade resultat).",
@@ -996,8 +998,9 @@
   "6a7318efb5ede15e": "{count, plural, one {Ta bort {count} person…} other {Ta bort {count} personer…}}",
   "dfe0d8f4725e0432": "{count, plural, one {Ta bort {count} person? All åtkomst tas bort, alla enheter som parkopplats för personen loggas ut direkt och personens oanvända länkar slutar fungera. Personens meddelanden står kvar under personens namn.} other {Ta bort {count} personer? All åtkomst tas bort, alla enheter som parkopplats för personerna loggas ut direkt och deras oanvända länkar slutar fungera. Deras meddelanden står kvar under deras namn.}}",
   "30190dadcfafa988": "Ditt konto kunde inte bekräftas, så du kan inte nå {server} just nu.",
-  "bd5ca935a5391a84": "{host} har inte bekräftat {account}, så du kan inte nå {server} just nu.",
-  "c159b93808e2e35d": "{host} har inte bekräftat {account} sedan {date}, så du kan inte nå {server} just nu.",
+  "8989196445526e70": "{server} kunde inte bekräfta ditt konto hos sin J5 Connect-server, {host}.",
+  "63541f139fa4150c": "{server} kunde inte bekräfta ditt konto hos sin J5 Connect-server, {host}. {account} har inte bekräftats.",
+  "e41295d4710956a3": "{server} kunde inte bekräfta ditt konto hos sin J5 Connect-server, {host}. {account} har inte bekräftats sedan {date}.",
   "157cce583317edfe": "{server} kunde inte bekräfta ditt konto",
   "5e304d7c68c3c67c": "Logga in igen för att bekräfta kontot. Om det inte fungerar, prata med en Ägare.",
   "2cf284a7b130b411": "Logga in igen",
@@ -13601,6 +13604,39 @@
   "5fb4503cda004688": "Inga matchande Körscheman.",
   "f779a72ee1ea05e0": "Välj ett projekt för att se dess Körscheman.",
   "4afec7c7ad25bb11": "Inga tillgängliga Personor hittades.",
+  "18776dddf0760f10": [
+    "Använder du J5 Code för första gången? Öppna länken som ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " skriver ut på din dator och ange ditt namn när du blir tillfrågad, eller använd skrivbordsappen."
+  ],
+  "43b5f49469d9d47d": [
+    "För att ansluta den här webbläsaren kör du ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " i en terminal på den datorn, med namnet du angav. Om du använder J5 Connect kör du i stället ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " med din e-postadress för inloggning."
+  ],
+  "f36f7b3101ec0a4e": "Välj ”Lägg till parkopplingslänk” nedan och sedan ”Lägg till miljö”. Klistra in den utskrivna parkopplingsadressen i ”Värd”.",
   "c9f87c8a36c158ab": "Kapten. {title}",
   "e54d1315437e2513": "Team",
   "4fdb7d341b668e25": "Godkänn nya Team automatiskt",
