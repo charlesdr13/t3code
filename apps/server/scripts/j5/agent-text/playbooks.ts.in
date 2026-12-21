@@ -1,0 +1,163 @@
+// Additional review cases for the playbook transition. Both revisions run the
+// same two-step playbook in an isolated database through their own MCP handlers.
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { J5Toolkit } from "../j5/a2a/mcp/tools.ts";
+import { J5ToolkitHandlersLive } from "../j5/a2a/mcp/handlers.ts";
+import { runJ5A2AMigrations } from "../j5/a2a/Migrations.ts";
+import { PlaybookStore } from "../j5/playbooks/PlaybookStore.ts";
+import { layer as relay } from "../j5/playbooks/PlaybookCrewRelay.ts";
+import { seedPlaybookOwners, makePlaybookStoreForTests } from "../j5/playbooks/testFixtures.ts";
+import { crewLaunchReportText } from "../j5/a2a/crewGateNotice.ts";
+import {
+  ensurePlaybookAuthor,
+  PLAYBOOK_AUTHOR_PROMPT,
+} from "../../../../packages/client-runtime/src/j5/playbooks.ts";
+import { LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS } from "../../../../packages/client-runtime/src/j5/playbookAuthorLegacy.ts";
+
+let author;
+await ensurePlaybookAuthor({
+  readCatalog: async () => ({
+    personas: [
+      {
+        personaId: "playbook-author",
+        availability: { status: "available" },
+        defaultAuthorityPolicy: "workspace-write",
+        orderedEditable: {},
+      },
+    ],
+  }),
+  readDefinition: async () => ({ instructions: LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS }),
+  editPersona: async (input) => {
+    author = input.instructions;
+  },
+});
+if (!author) throw Error("Could not capture the stock Playbook Author instructions.");
+const notice = crewLaunchReportText({
+  proposal: {
+    id: "proposal:sample",
+    kind: "creation",
+    displayName: "Sample review",
+    requestedSeats: [{ seat: "editor" }],
+  },
+  instance: {
+    id: "crew:sample",
+    version: 1,
+    members: [
+      {
+        seatName: "editor",
+        participantId: "agent:editor",
+        threadId: "thread:editor",
+      },
+    ],
+  },
+  verdicts: new Map([["editor", { kind: "waiting" }]]),
+  windowMs: 1000,
+});
+
+const playbookExamples = await Effect.runPromise(
+  Effect.gen(function* () {
+    const owner = "thread:sample";
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "sample-run-" }));
+    const library = path.join(root, ".j5", "playbooks");
+    yield* fs.makeDirectory(library, { recursive: true });
+    yield* fs.writeFileString(
+      path.join(library, "sample-review.yaml"),
+      `title: Sample review
+description: Prepare and check a sample note.
+steps:
+  - id: draft
+    title: Draft
+    prompt: Write a one-paragraph note.
+  - id: check
+    title: Check
+    prompt: Check the note for accuracy.
+    approval: required
+`,
+    );
+    yield* runJ5A2AMigrations();
+    yield* seedPlaybookOwners([owner]);
+    const store = yield* makePlaybookStoreForTests;
+    const projection = (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id)));
+    const services = Layer.mergeAll(
+      Layer.succeed(PlaybookStore, store),
+      Layer.mock(ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        getThreadProjection: projection,
+        getThreadRecords: projection,
+      }),
+      Layer.mock(ProjectService)({ getById: () => Effect.succeedSome({ workspaceRoot: root }) }),
+    );
+    const dependencies = relay.pipe(Layer.provideMerge(services));
+    const toolkit = yield* J5Toolkit.pipe(
+      Effect.provide(J5ToolkitHandlersLive.pipe(Layer.provide(dependencies))),
+    );
+    const scope = {
+      environmentId: "environment:sample",
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+      requestNamespace: "sample",
+      thread: { threadId: owner, providerSessionId: "sample", providerInstanceId: "codex" },
+      client: undefined,
+    };
+    const grouped = Object.hasOwn(J5Toolkit.tools, "j5_playbook");
+    const calls = [];
+    const call = Effect.fn(function* (id, label, params, missing = false) {
+      const tool = grouped
+        ? id === "start"
+          ? "j5_playbook"
+          : "j5_playbook_run"
+        : "j5_playbook_" + id;
+      const input = grouped ? { action: id, ...params } : params;
+      const reply = yield* toolkit
+        .handle(tool, input)
+        .pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provide(dependencies),
+          Effect.provideService(McpInvocationContext, scope),
+        );
+      if (missing && reply.isFailure && reply.encodedResult.code === "run_not_found")
+        return { tool, id: "no-run", label, input, error: true, result: reply.encodedResult };
+      if (missing || reply.isFailure) throw Error(JSON.stringify(reply.encodedResult));
+      calls.push({ tool, id, label, input, error: false, result: reply.encodedResult });
+      return reply.encodedResult;
+    });
+    // This refusal is in the new manifest. Capture its old equivalent for comparison.
+    const noRun = grouped ? undefined : yield* call("current", "No run to recover", {}, true);
+    const { runId } = yield* call("start", "Start a sample run", {
+      name: "sample-review",
+      client_request_id: "sample-start",
+    });
+    yield* call("current", "Recover an active run", {});
+    yield* call("next", "Reach the approval step", {
+      ...(grouped ? {} : { runId }),
+      expectedStepId: "draft",
+      client_request_id: "sample-next",
+    });
+    if (!runId) throw Error("Missing run ID");
+    // Normalize only generated metadata. Keep all handler text verbatim.
+    for (const { id, result } of calls) {
+      result.createdAt = "2026-01-01T12:00:00.000Z";
+      result.updatedAt = id === "next" ? "2026-01-01T12:01:00.000Z" : result.createdAt;
+    }
+    const normalized = JSON.stringify(calls)
+      .replaceAll(root, "<fixture>")
+      .replaceAll(runId, "00000000-0000-4000-8000-000000000001");
+    return { calls: JSON.parse(normalized), noRun, author, prompt: PLAYBOOK_AUTHOR_PROMPT, notice };
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeSqliteClient.layer({ filename: ":memory:" }),
+        ServerConfig.layerTest(process.cwd(), { prefix: "sample-state-" }),
+      ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    ),
+  ),
+);

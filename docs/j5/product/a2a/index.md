@@ -136,7 +136,7 @@ message, ask, reply, plain message, Exchange, intent, urgency, obligation, envel
 
 12. Every delivery attempt is recorded; a delivery that fails past the retry limit is shown as an alarm attributed to the sender, leaves an ask's Exchange open, and is never marked repaired by time passing or by a different message succeeding. The sender is told once, in a notice that the message may not have been delivered, unless the sender is on a peer server that already holds the receipt.
 13. A message to an agent whose turn is running is delivered into that turn when the receiver's provider can take it mid-turn without interrupting its running tools and nothing is queued for the receiver, as an ordinary envelope with nothing added; otherwise it is queued and delivered when the turn ends. A sender's `queue` always waits for the turn, `steer` and `restart` land as upstream lands them, and platform notices always queue. On Claude a message never cancels a running tool call.
-14. How the person's steer is offered, labeled and sent — in the composer and on a queued row, including whether a send steers or queues by default — follows upstream. An agent's steer or restart is asked for on `j5_send_message` and is defined with that tool ([agent tools](agent-tools.md)).
+14. How the person's steer is offered, labeled and sent — in the composer and on a queued row, including whether a send steers or queues by default — follows upstream. An agent's steer or restart is asked for on `j5_send_message` and is defined in that tool's description.
 15. Platform notices are always queued, never steered.
 
 ### The person

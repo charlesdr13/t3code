@@ -1,9 +1,6 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AGENT_PERSONA_REASONING_OPTION_IDS, ProviderInstanceId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
@@ -32,7 +29,6 @@ import {
   J5SpawnAgentInput,
   J5SpawnAgentTool,
   J5Toolkit,
-  J5_PERSONA_DESCRIPTION,
   J5_PROPOSE_CREW_DESCRIPTION,
   J5_REQUEST_CREW_MEMBER_DESCRIPTION,
   J5_SPAWN_AGENT_DESCRIPTION,
@@ -72,46 +68,6 @@ it.each([
   assert.deepStrictEqual(schema.properties[field], { type: "string", description });
   assert.notInclude(schema.required, field);
 });
-
-it.effect.each([
-  {
-    name: "j5_playbook",
-    description: J5Toolkit.tools.j5_playbook.description ?? "",
-    tool: J5Toolkit.tools.j5_playbook,
-  },
-  {
-    name: "j5_playbook_run",
-    description: J5Toolkit.tools.j5_playbook_run.description ?? "",
-    tool: J5Toolkit.tools.j5_playbook_run,
-  },
-  { name: "j5_spawn_agent", description: J5_SPAWN_AGENT_DESCRIPTION, tool: J5SpawnAgentTool },
-  { name: "j5_persona", description: J5_PERSONA_DESCRIPTION, tool: J5Toolkit.tools.j5_persona },
-  { name: "j5_propose_crew", description: J5_PROPOSE_CREW_DESCRIPTION, tool: J5ProposeCrewTool },
-  {
-    name: "j5_request_crew_member",
-    description: J5_REQUEST_CREW_MEMBER_DESCRIPTION,
-    tool: J5RequestCrewMemberTool,
-  },
-])("publishes the canonical $name description byte-for-byte", ({ name, description, tool }) =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const document = yield* fileSystem.readFileString(
-      decodeURIComponent(
-        new URL("../../../../../../docs/j5/product/a2a/agent-tools.md", import.meta.url).pathname,
-      ),
-    );
-    const section = document.split("### `" + name + "`")[1]?.split("\n### ")[0];
-    const quoted = section?.match(/\*\*Description \(contract\):\*\* "([\s\S]*?)"\n\n/)?.[1];
-    if (quoted === undefined)
-      return yield* Effect.die(`${name} contract description is missing from agent-tools.md`);
-    const documented = quoted
-      .split("\n")
-      .map((line) => line.trim())
-      .join(" ");
-    assert.equal(description, documented);
-    assert.equal(tool.description, documented);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
 
 it("publishes the ratified single-target lifecycle contracts fail-closed", () => {
   assert.equal(J5SendMessageTool.description, A2A_SEND_TOOL_DESCRIPTION);
