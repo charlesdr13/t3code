@@ -320,7 +320,7 @@ export function createJ5EnvironmentAtoms<R, E>(
     crewRuntimeRequests: createEnvironmentQueryAtomFamily(runtime, {
       label: "j5:crew-runtime-requests",
       staleTimeMs: 7_500,
-      refreshTrigger: rereadOn("crew", "runtimeRequests", "fleet"),
+      refreshTrigger: rereadOn("crew", "runtimeRequests", "fleet", "sharing"),
       execute: (_input: Record<string, never>) =>
         j5Read(J5_CLIENT_READ_WS_METHODS.listCrewRuntimeRequests, {}),
     }),

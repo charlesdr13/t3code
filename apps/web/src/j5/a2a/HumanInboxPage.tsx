@@ -959,6 +959,9 @@ export function HumanInboxPage() {
               <InboxAccessRequests waiting={accessRequests} nowMs={minuteMs(nowMinute)} />
               <CrewRuntimeRequestsSection
                 requests={runtimeRequests}
+                projectNameOf={(request) =>
+                  projectOf(request.environmentId, request.projectId)?.displayName
+                }
                 onOpenThread={openCrewThread}
               />
               <NativeQuestionInboxSection

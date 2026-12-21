@@ -4,6 +4,13 @@ The Inbox lists what your agents are waiting on you for: their questions, a Crew
 requests, and, for an Owner, worktrees an archived Crew left behind. Open it from the bell, which
 counts what is waiting.
 
+## Answering a Crew seat's approval request
+
+When a Crew seat runs on another machine, connect to that machine with an account that can
+write to the seat's thread. The Inbox shows the Crew, seat and machine for each request.
+You can answer in the Inbox or in the seat's thread. The first answer clears the request
+for everyone. If the machine disconnects, you can read saved requests while it reconnects.
+
 ## Reading and answering a question
 
 A question reads as it would in the agent's thread. On web and desktop, a link in it opens where it

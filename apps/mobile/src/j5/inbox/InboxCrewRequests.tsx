@@ -59,6 +59,7 @@ export function SeatApprovalsSection(props: {
   readonly requests: ReadonlyArray<ScopedCrewRuntimeRequest>;
 }) {
   const gt = useGT();
+  const projects = useProjects();
   const [error, setError] = useState<string | null>(null);
   if (props.requests.length === 0 && error === null) return null;
   return (
@@ -70,7 +71,17 @@ export function SeatApprovalsSection(props: {
         </Text>
       )}
       {props.requests.map((request) => (
-        <SeatApproval key={requestKey(request)} request={request} onError={setError} />
+        <SeatApproval
+          key={requestKey(request)}
+          request={request}
+          project={
+            projects.find(
+              (project) =>
+                project.environmentId === request.environmentId && project.id === request.projectId,
+            )?.title
+          }
+          onError={setError}
+        />
       ))}
     </View>
   );
@@ -78,6 +89,7 @@ export function SeatApprovalsSection(props: {
 
 function SeatApproval(props: {
   readonly request: ScopedCrewRuntimeRequest;
+  readonly project: string | undefined;
   readonly onError: (message: string | null) => void;
 }) {
   const gt = useGT();
@@ -131,7 +143,7 @@ function SeatApproval(props: {
             $context: "verb; thread is the Crew seat's thread title",
           })}
           // Held, but not dimmed, while an answer sends.
-          disabled={responding !== null}
+          disabled={!request.connected || responding !== null}
           hitSlop={6}
           onPress={() =>
             openLinkedThread({
@@ -146,8 +158,14 @@ function SeatApproval(props: {
           </Text>
         </Pressable>
       </View>
-      <Text className="text-base font-t3-bold" numberOfLines={1}>
+      <Text className="text-base font-t3-bold">
         {request.crewName} · {request.seat}
+      </Text>
+      <Text className="text-xs text-foreground-muted">
+        {props.project ? `${props.project} · ` : ""}
+        {request.connected
+          ? request.environmentLabel
+          : gt("{environment} (offline)", { environment: request.environmentLabel })}
       </Text>
       {approval.detail ? (
         <Text selectable className="font-mono text-xs">
@@ -159,8 +177,9 @@ function SeatApproval(props: {
           <J5CompactButton
             key={option.decision}
             label={option.label}
+            androidHeight="standard"
             tone={ACTION_TONES[option.decision] ?? "secondary"}
-            disabled={!canRespond}
+            disabled={!request.sourceReady || !canRespond}
             loading={responding === option.decision}
             inactive={responding !== null}
             onPress={() => void answer(option.decision)}
@@ -170,7 +189,7 @@ function SeatApproval(props: {
       {warning === undefined ? null : (
         <Text className="text-xs text-warning-foreground">{warning}</Text>
       )}
-      {canRespond ? null : (
+      {canRespond || !request.sourceReady ? null : (
         <Text className="text-xs text-foreground-muted">
           {gt("This connection cannot respond to approvals.")}
         </Text>

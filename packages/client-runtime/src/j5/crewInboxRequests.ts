@@ -11,18 +11,25 @@ import type { J5ReadSources } from "./readSources.ts";
 
 export type ScopedCrewRuntimeRequest = CrewRuntimeRequestItem & {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly connected: boolean;
+  readonly sourceReady: boolean;
 };
 
 /** Every environment's seat approvals, each tagged with the environment that must answer it. */
 export const mergeCrewRuntimeRequestSources = (
   sources: J5ReadSources<CrewRuntimeRequestsResponse>,
 ): ReadonlyArray<ScopedCrewRuntimeRequest> =>
-  sources.sources.flatMap((source) =>
-    (source.data?.requests ?? []).map((request) => ({
+  sources.sources.flatMap((source) => {
+    if (source.accessDenied) return [];
+    return (source.data?.requests ?? []).map((request) => ({
       ...request,
       environmentId: source.environmentId,
-    })),
-  );
+      environmentLabel: source.environmentLabel,
+      connected: source.connected,
+      sourceReady: source.status === "ready",
+    }));
+  });
 
 export type ScopedNativeQuestionInboxItem = NativeQuestionInboxItem & {
   readonly environmentId: EnvironmentId;
