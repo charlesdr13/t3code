@@ -778,7 +778,7 @@ describe("independent reviewer subagents", () => {
       assert.isTrue(assignment.reviewIndependence?.partlyUnknown);
       assert.include(
         calls[0]!.task,
-        "Some authors are unknown (work done by native subagents or on an Auto model), so this is not a verified independent review.",
+        "Some author models are unknown, so this is not a verified independent review.",
       );
     }).pipe(Effect.provide(testLayer)),
   );

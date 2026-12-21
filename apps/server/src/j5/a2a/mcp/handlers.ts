@@ -290,9 +290,31 @@ const projectCrewProposal = (outcome: CrewProposalOutcome, scope: McpInvocationS
     persona_id: member.agentId,
     participant_id: member.participantId,
     thread_id: member.threadId,
-    link: threadLinkFor(scope, member.threadId),
+    link: threadLinkFor(
+      { environmentId: member.host?.environmentId ?? scope.environmentId, client: scope.client },
+      member.threadId,
+    ),
   })),
 });
+
+const crewSeatTargetProblem = (
+  seat: J5ProposeCrewInput["seats"][number],
+  environmentId: string,
+) => {
+  const elsewhere = seat.environment_id !== undefined && seat.environment_id !== environmentId;
+  if (elsewhere !== (seat.project_id !== undefined))
+    return stateError(
+      elsewhere
+        ? "A seat on another machine joins a project there, so name it with project_id."
+        : seat.environment_id === undefined
+          ? "project_id names a project on another machine, and environment_id names none."
+          : "project_id names a project on another machine, and environment_id names this one.",
+      elsewhere
+        ? "Call t3_project_list with that environmentId and retry with one of its project ids as project_id."
+        : "Retry without project_id to seat the member here, or with the environment_id it belongs to.",
+    );
+  return undefined;
+};
 
 /** One j5_propose_crew seat as the proposal service takes it; unset fields stay unset. */
 export const crewSeatFromInput = (seat: J5ProposeCrewInput["seats"][number]) => ({
@@ -305,6 +327,11 @@ export const crewSeatFromInput = (seat: J5ProposeCrewInput["seats"][number]) => 
   ...(seat.runtime_mode === undefined ? {} : { runtimeMode: seat.runtime_mode }),
   ...(seat.reviews === undefined ? {} : { reviews: seat.reviews }),
   workspace: spawnWorkspaceFromInput(seat.workspace),
+  ...(seat.environment_id !== undefined && seat.project_id !== undefined
+    ? {
+        host: { environmentId: seat.environment_id, projectId: ProjectId.make(seat.project_id) },
+      }
+    : {}),
 });
 
 const personaCatalog = (retry: string) =>
@@ -1011,6 +1038,10 @@ const handlers = {
       Effect.gen(function* () {
         const crypto = yield* SecureRandom.SecureRandom;
         const captain = yield* preflightCrewCaptain(scope, "j5_propose_crew");
+        for (const seat of input.seats) {
+          const problem = crewSeatTargetProblem(seat, scope.environmentId);
+          if (problem !== undefined) return yield* problem;
+        }
         const requestKey = input.client_request_id ?? (yield* crypto.uuidV4().pipe(Effect.orDie));
         const outcome = yield* (yield* CrewProposalService)
           .propose({
@@ -1031,19 +1062,8 @@ const handlers = {
       Effect.gen(function* () {
         const crypto = yield* SecureRandom.SecureRandom;
         const captain = yield* preflightCrewCaptain(scope, "j5_request_crew_member");
-        const elsewhere =
-          input.environment_id !== undefined && input.environment_id !== scope.environmentId;
-        if (elsewhere !== (input.project_id !== undefined))
-          return yield* stateError(
-            elsewhere
-              ? "A seat on another machine joins a project there, so j5_request_crew_member needs to be told which."
-              : input.environment_id === undefined
-                ? "project_id names a project on another machine, and environment_id names none."
-                : "project_id names a project on another machine, and environment_id names this one.",
-            elsewhere
-              ? "Call t3_project_list with that environmentId and retry with one of its project ids as project_id."
-              : "Retry without project_id to seat the member here, or with the environment_id it belongs to.",
-          );
+        const problem = crewSeatTargetProblem(input, scope.environmentId);
+        if (problem !== undefined) return yield* problem;
         const requestKey = input.client_request_id ?? (yield* crypto.uuidV4().pipe(Effect.orDie));
         const outcome = yield* (yield* CrewProposalService)
           .requestMember({
@@ -1051,26 +1071,8 @@ const handlers = {
             captain,
             crewInstanceId: input.crew_instance_id ?? null,
             seat: {
-              seat: input.seat,
-              agentId: input.persona ?? null,
-              reason: input.reason,
-              ...(input.allow_once === undefined ? {} : { allowOnce: input.allow_once }),
-              ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
-              ...(input.model_selection === undefined
-                ? {}
-                : { modelSelection: input.model_selection }),
-              ...(input.runtime_mode === undefined ? {} : { runtimeMode: input.runtime_mode }),
-              ...(input.reviews === undefined ? {} : { reviews: input.reviews }),
+              ...crewSeatFromInput(input),
               ...(input.replaces === undefined ? {} : { replaces: input.replaces }),
-              workspace: spawnWorkspaceFromInput(input.workspace),
-              ...(elsewhere && input.project_id !== undefined
-                ? {
-                    host: {
-                      environmentId: input.environment_id!,
-                      projectId: ProjectId.make(input.project_id),
-                    },
-                  }
-                : {}),
             },
             brief: input.brief ?? null,
           })

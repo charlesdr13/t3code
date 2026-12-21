@@ -69,6 +69,8 @@ const crewServices = Layer.mergeAll(
       ),
   }),
   Layer.mock(ClientActionsService)({
+    previewCrewProposal: () =>
+      Effect.succeed({ proposalId: "proposal:roster", seats: [], approvalToken: "" }),
     personaBlock: () => Effect.succeed(BLOCK),
     allowPersonaBlock: () => Effect.succeed({ ...BLOCK.view, status: "granted" as const }),
     resolveCrewProposal: () => Effect.succeed({ proposal: {} as never, crewInstanceId: null }),
@@ -141,6 +143,12 @@ it.effect("a Viewer of the Captain sees the roster's prompt and cannot decide it
       { scope: { kind: "thread", threadId: CAPTAIN }, level: "viewer" },
     ]);
     const { reads, actions } = yield* handlersFor(viewer);
+    assert.match(
+      yield* outcome(
+        actions["j5.crews.previewProposal"]({ proposalId: "proposal:roster", destinations: {} }),
+      ),
+      /^refused: You cannot write to this thread/,
+    );
     const listed = yield* reads["j5.crews.listProposals"]();
     assert.deepStrictEqual(
       listed.proposals.map((proposal) => proposal.id),

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ServerProvider } from "@t3tools/contracts";
 import {
   isCrewMemberModelChecked,
   type CrewMemberModels,
@@ -43,6 +43,7 @@ import { crewReasoningChoicesFor, withEligibleCrewReasoning } from "./crewMember
 
 interface CrewSeatEditorProps {
   readonly value: CrewSeatDraft;
+  readonly hostProviders?: ReadonlyArray<ServerProvider> | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly agents: ReadonlyArray<{ readonly personaId: string; readonly displayName: string }>;
   readonly runtime?: CrewProposalSeatRuntime | undefined;
@@ -177,7 +178,9 @@ function CrewSeatWorkspaceField(props: CrewSeatEditorProps) {
             </SelectValue>
           </SelectTrigger>
           <SelectPopup alignItemWithTrigger={false}>
-            {CREW_WORKSPACE_OPTIONS.map((option) => (
+            {CREW_WORKSPACE_OPTIONS.filter(
+              (option) => !props.value.host || option.value !== "shared",
+            ).map((option) => (
               <SelectItem
                 key={option.value}
                 value={option.value}
@@ -207,7 +210,32 @@ function CrewSeatWorkspaceField(props: CrewSeatEditorProps) {
           <span>
             <T>Base branch</T>
           </span>
-          {props.environmentId === null ? null : (
+          {props.value.host ? (
+            <>
+              <Input
+                aria-label={gt("Base branch")}
+                size="lg"
+                value={workspace.baseRef}
+                disabled={props.disabled}
+                onChange={(event) =>
+                  props.onChange(setCrewSeatBaseRef(props.value, event.currentTarget.value))
+                }
+              />
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={workspace.startFromOrigin ?? false}
+                  disabled={props.disabled}
+                  onChange={(event) =>
+                    props.onChange(
+                      setCrewSeatStartFromOrigin(props.value, event.currentTarget.checked),
+                    )
+                  }
+                />
+                <T>Start from origin</T>
+              </label>
+            </>
+          ) : props.environmentId === null ? null : (
             <WorktreeBaseBranchPicker
               id={`${label}-base-branch`}
               environmentId={props.environmentId}
@@ -265,7 +293,8 @@ function CrewSeatWorkspaceField(props: CrewSeatEditorProps) {
 function CrewSeatRuntimeFields(props: CrewSeatEditorProps & { environmentId: EnvironmentId }) {
   const gt = useGT();
   const messages = useMessages();
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
+  const localProviders = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId));
+  const providers = props.value.host ? (props.hostProviders ?? []) : (localProviders ?? []);
   // A custom member runs on a model and level the project's lists allow; a persona keeps its own,
   // so its pickers stay whole (the server checks a persona seat whose model or level was changed).
   const custom = props.value.agentId === CUSTOM_AGENT;
@@ -295,7 +324,8 @@ function CrewSeatRuntimeFields(props: CrewSeatEditorProps & { environmentId: Env
   const selection = value.modelSelection;
   const provider = providers.find(({ instanceId }) => instanceId === selection?.instanceId);
   const model = provider?.models.find(({ slug }) => slug === selection?.model);
-  const offered = choices.find(({ instanceId }) => instanceId === selection?.instanceId);
+  const activeProvider = selection?.instanceId ?? choices[0]?.instanceId;
+  const offered = choices.find(({ instanceId }) => instanceId === activeProvider);
   const reasoning = crewReasoningDescriptor(model);
   const reasoningValue =
     selection?.options?.find(({ id }) => id === reasoning?.id)?.value ??
@@ -304,7 +334,6 @@ function CrewSeatRuntimeFields(props: CrewSeatEditorProps & { environmentId: Env
   const mode = CREW_ACCESS_OPTIONS.find(({ value: mode }) => mode === value.runtimeMode);
   const accessOptions = crewSeatAccessOptions(provider?.driver);
   const seat = props.value.seat;
-  const activeProvider = selection?.instanceId ?? choices[0]?.instanceId;
   const providerEntry = entries.find((entry) => entry.instanceId === activeProvider);
   return (
     <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-x-3 gap-y-4">

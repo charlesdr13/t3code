@@ -46,6 +46,7 @@ export const addSeat = (
         ...(!custom && personaInstructions ? { personaInstructions } : {}),
         ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
         ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
+        ...(draft.host ? { host: draft.host } : {}),
         // A seat the person adds starts in the Captain's checkout until they choose otherwise.
         workspace: draft.workspace ?? { type: "shared" },
       },
@@ -147,6 +148,8 @@ export const crewProposalRoster = (
 const comparableDraft = (draft: CrewSeatDraft) =>
   JSON.stringify([
     draft.seat,
+    draft.host?.environmentId,
+    draft.host?.projectId,
     draft.agentId,
     draft.instructions.trim(),
     draft.personaInstructions?.trim() ?? null,

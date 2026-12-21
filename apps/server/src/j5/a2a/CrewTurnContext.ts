@@ -132,8 +132,15 @@ const make = Effect.gen(function* () {
       if (context === undefined) return null;
       const membership = yield* crews.findMembership(participantIdForThread(threadId));
       if (membership === null) {
-        if (context.delivered_roster === null) return yield* new CrewTurnContextError({ threadId });
-        return null;
+        if (context.delivered_roster !== null) return null;
+        // A member replaced before its first assignment can still be used as a plain agent.
+        const former = yield* sql`
+          SELECT 1 FROM j5_agent_crew_replaced_member WHERE thread_id = ${threadId}
+          UNION ALL SELECT 1 FROM j5_crew_host_seat WHERE thread_id = ${threadId} AND replaced_by_seat IS NOT NULL
+          LIMIT 1
+        `;
+        if (former.length > 0) return null;
+        return yield* new CrewTurnContextError({ threadId });
       }
       const crew = yield* crewRoster(threadId, membership.crewInstanceId);
       if (crew === null) return yield* new CrewTurnContextError({ threadId });

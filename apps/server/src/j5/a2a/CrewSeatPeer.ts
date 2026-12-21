@@ -10,6 +10,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { CrewProposalSeatRuntime } from "@t3tools/contracts/j5";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -37,12 +38,27 @@ import { SpawnWorkspaceChoice } from "./spawnWorkspace.ts";
  * the tool list stays small, and is decoded per action.
  */
 export const CREW_SEAT_TOOL = "j5_crew_seat";
+
+// The server builds the Crew services with these. A socket invoking them has no peer client.
+export const crewSeatPeerServices = Effect.gen(function* () {
+  return {
+    peerClient: yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient),
+    links: yield* Effect.serviceOption(PeerLinks.PeerLinks),
+    peers: yield* Effect.serviceOption(PeerRegistryService),
+    environment: yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment),
+  };
+});
+
 export const CrewSeatAction = Schema.Literals([
   "launch",
+  "preview",
+  "options",
+  "pin",
   "roster",
   "watch",
   "stop",
   "facts",
+  "authors",
   "archive",
   "settle",
   "restore",
@@ -60,14 +76,16 @@ const CrewSeatRoute = Schema.Struct({
 });
 export type CrewSeatRoute = typeof CrewSeatRoute.Type;
 
+export const CrewSeatPinRequest = Schema.Struct({
+  project_id: ProjectId,
+  workspace: SpawnWorkspaceChoice,
+});
+export const CrewSeatPinResult = Schema.Struct({
+  baseCommit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
+});
+
 /** A seat for the other machine to create in a project of its own, with its Crew's facts. */
-export const CrewSeatLaunchRequest = Schema.Struct({
-  routes: Schema.Array(CrewSeatRoute),
-  crew: Schema.Struct({
-    instance_id: Schema.String,
-    display_name: Schema.String,
-    brief: Schema.String,
-  }),
+export const CrewSeatPreviewRequest = Schema.Struct({
   captain: Schema.Struct({
     participant_id: ParticipantId,
     thread_id: ThreadId,
@@ -75,7 +93,7 @@ export const CrewSeatLaunchRequest = Schema.Struct({
     interaction_mode: ProviderInteractionMode,
     model_selection: ModelSelection,
   }),
-  roster: Schema.Array(CrewRosterEntry),
+
   seat: Schema.Struct({
     name: Schema.String,
     persona: Schema.optional(Schema.String),
@@ -83,6 +101,7 @@ export const CrewSeatLaunchRequest = Schema.Struct({
     persona_definition: Schema.optional(Schema.Unknown),
     reason: Schema.NullOr(Schema.String),
     instructions: Schema.optional(Schema.String),
+    persona_instructions: Schema.optional(Schema.String),
     model_selection: Schema.optional(ModelSelection),
     runtime_mode: Schema.optional(RuntimeMode),
     reviews: Schema.optional(Schema.Array(Schema.String)),
@@ -91,8 +110,6 @@ export const CrewSeatLaunchRequest = Schema.Struct({
   }),
   /** The id the Captain's server chose for a refusal here, so its Captain can ask about it. */
   escalation_id: Schema.optional(Schema.String),
-  /** Minted by the Captain's server, which reserved its member row under it. */
-  thread_id: ThreadId,
   project_id: ProjectId,
   pick_source: Schema.Literals(["person", "agent"]),
   caller_access: Schema.Struct({
@@ -100,6 +117,29 @@ export const CrewSeatLaunchRequest = Schema.Struct({
     sandbox: Schema.optional(Schema.Literals(["readOnly", "workspaceWrite"])),
   }),
   review_author_models: Schema.Array(Schema.String),
+  review_authors_partly_unknown: Schema.optional(Schema.Boolean),
+});
+export type CrewSeatPreviewRequest = typeof CrewSeatPreviewRequest.Type;
+
+export const CrewSeatPreviewResult = Schema.Struct({
+  runtime: CrewProposalSeatRuntime,
+  token: Schema.String,
+  project: Schema.String,
+});
+export type CrewSeatPreviewResult = typeof CrewSeatPreviewResult.Type;
+
+export const CrewSeatLaunchRequest = Schema.Struct({
+  ...CrewSeatPreviewRequest.fields,
+  preview_token: Schema.optional(Schema.String),
+  roster: Schema.Array(CrewRosterEntry),
+  routes: Schema.Array(CrewSeatRoute),
+  crew: Schema.Struct({
+    instance_id: Schema.String,
+    display_name: Schema.String,
+    brief: Schema.String,
+  }),
+  /** Minted by the Captain's server, which reserved its member row under it. */
+  thread_id: ThreadId,
 });
 export type CrewSeatLaunchRequest = typeof CrewSeatLaunchRequest.Type;
 
@@ -357,7 +397,9 @@ const decodeJ5Failure = Schema.decodeOption(
  */
 export const sendSeatRoster = (input: {
   readonly instance: AgentCrewInstance;
-  readonly member: AgentCrewMember & { readonly host: CrewSeatHost };
+  readonly member: Pick<AgentCrewMember, "threadId" | "participantId"> & {
+    readonly host: CrewSeatHost;
+  };
   readonly here: EnvironmentId;
   readonly captain: {
     readonly threadId: ThreadId;
@@ -399,10 +441,20 @@ export const CrewSeatStopRequest = Schema.Struct({
   command_id: CommandId,
   /** The Captain stopped it; a person's stop keeps upstream's "Stopped by user". */
   by_agent: Schema.Boolean,
+  replaced_by: Schema.optional(Schema.String),
 });
 export type CrewSeatStopRequest = typeof CrewSeatStopRequest.Type;
 export const CrewSeatStopResult = Schema.Struct({
   result: Schema.Literals(["interrupt_requested", "already_idle", "archived"]),
+});
+
+export const CrewSeatAuthorsRequest = Schema.Struct({
+  ...SeatAct,
+  skip_reviewer: Schema.Boolean,
+});
+export const CrewSeatAuthorsResult = Schema.Struct({
+  models: Schema.Array(Schema.String),
+  partlyUnknown: Schema.Boolean,
 });
 
 export const CrewSeatFactsRequest = Schema.Struct(SeatAct);
@@ -473,7 +525,7 @@ export const actOnSeatHost = Effect.fn("j5.a2a.crewSeat.actOnSeatHost")(function
 >(input: {
   readonly instance: AgentCrewInstance;
   readonly member: { readonly threadId: ThreadId; readonly host: CrewSeatHost };
-  readonly action: Exclude<CrewSeatAction, "launch" | "roster" | "watch">;
+  readonly action: Exclude<CrewSeatAction, "options" | "preview" | "launch" | "roster" | "watch">;
   readonly request: object;
   readonly success: S;
 }) {

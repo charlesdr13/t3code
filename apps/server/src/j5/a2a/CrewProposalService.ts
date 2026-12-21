@@ -2,8 +2,14 @@ import type {
   CrewProposalPreviewRequest,
   CrewProposalPreviewResponse,
 } from "@t3tools/contracts/j5";
+import { CrewSeatHostOptions } from "@t3tools/contracts/j5";
+import * as Option from "effect/Option";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import { PeerRegistryService } from "./PeerRegistryService.ts";
+import { callCrewSeat, crewSeatLink, crewSeatPeerServices } from "./CrewSeatPeer.ts";
 import { crewApprovalToken } from "./crewRuntimePreview.ts";
-import { MessageId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Context from "effect/Context";
@@ -46,6 +52,7 @@ import { CrewLaunchReporter } from "./CrewLaunchReporter.ts";
 import { crewSeatShapeProblem } from "./crewLimits.ts";
 import { CREW_PROPOSAL_SESSION, crewSeatThreadId } from "./crewSeatIds.ts";
 import { participantIdForThread } from "./HomeRegistrar.ts";
+import { stopOnHost } from "./CrewStopService.ts";
 import { AGENT_STOP_REASON, stopThread } from "./stopThread.ts";
 import { A2ALedger } from "./LedgerService.ts";
 import { lifecycleCommandId, lifecycleId, spawnCrewInstanceId } from "./spawnIds.ts";
@@ -327,6 +334,7 @@ export const layer = Layer.effect(
     const ledger = yield* A2ALedger;
     const agents = yield* makeAgentPersonaLibrary;
     const escalations = yield* AgentPersonaEscalations;
+    const hostServices = yield* crewSeatPeerServices;
     // One resolution of a proposal at a time on this server, so an approval and a decline from
     // two devices cannot interleave; the store's compare-and-set from open decides the winner.
     const gates = yield* KeyedLock.make<string>();
@@ -703,10 +711,7 @@ export const layer = Layer.effect(
     ) => {
       const replacing = seats.filter((seat) => seat.replaces !== undefined);
       if (replacing.length === 0) return null;
-      const seatList =
-        instance.members
-          .flatMap(({ seatName, host }) => (host === undefined ? [seatName] : []))
-          .join(", ") || "none";
+      const seatList = instance.members.map(({ seatName }) => seatName).join(", ") || "none";
       if (seats.length > 1)
         return new CrewProposalRequestError({
           detail: "A replacement is one seat at a time.",
@@ -722,14 +727,9 @@ export const layer = Layer.effect(
         });
       const problem = replacementProblem(instance, replaces, seat.seat);
       if (problem === null) return null;
-      const elsewhere = instance.members.some(
-        (member) => member.seatName === replaces && member.host !== undefined,
-      );
       return new CrewProposalRequestError({
         detail: problem,
-        nextStep: elsewhere
-          ? "Ask that member to finish with j5_send_message, or stop the Crew with j5_stop_crew. To add a member beside it, retry without replaces and with a new seat name."
-          : `Name a live member's seat to replace: ${seatList}.`,
+        nextStep: `Name a live member's seat to replace: ${seatList}.`,
       });
     };
 
@@ -749,16 +749,31 @@ export const layer = Layer.effect(
           member.seatName === seat.replaces && member.replacedByParticipantId === replacedBy,
       );
       if (replaced === undefined) return;
+      const commandId = lifecycleCommandId({
+        providerSessionId: PROPOSAL_SESSION,
+        requestKey: proposalId,
+        operation: "replaced-seat-stop",
+      });
+      if (replaced.host !== undefined) {
+        yield* stopOnHost(
+          hostServices,
+          outcome.instance,
+          { ...replaced, host: replaced.host },
+          commandId,
+          true,
+        ).pipe(
+          Effect.provideService(AgentCrewInstanceService, crews),
+          Effect.provideService(ThreadManagementService, threadManagement),
+          Effect.mapError(operationError("stopping the replaced member")),
+        );
+        return;
+      }
       const thread = yield* getThreadRecordsIfPresent(threadManagement, replaced.threadId, []).pipe(
         Effect.mapError(operationError("reading the replaced member")),
       );
       if (thread !== null && thread.thread.archivedAt === null && thread.thread.deletedAt == null)
         yield* stopThread(threadManagement, {
-          commandId: lifecycleCommandId({
-            providerSessionId: PROPOSAL_SESSION,
-            requestKey: proposalId,
-            operation: "replaced-seat-stop",
-          }),
+          commandId,
           threadId: replaced.threadId,
           reason: AGENT_STOP_REASON,
         }).pipe(Effect.mapError(operationError("stopping the replaced member")));
@@ -973,6 +988,61 @@ export const layer = Layer.effect(
       return { existingCrew };
     });
 
+    const destinations = Effect.fn("j5.a2a.crewProposal.destinations")(function* (
+      captain: CrewCaptain,
+      target: NonNullable<CrewProposalPreviewRequest["destinations"]>,
+    ) {
+      const { peerClient, links, peers, environment } = hostServices;
+      if (
+        Option.isNone(peers) ||
+        Option.isNone(links) ||
+        Option.isNone(peerClient) ||
+        Option.isNone(environment)
+      )
+        return { machines: [] };
+      const machines = yield* peers.value.list().pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, (row) =>
+            crewSeatLink(EnvironmentId.make(row.environmentId)).pipe(
+              Effect.map((label) => [
+                { environmentId: EnvironmentId.make(row.environmentId), label },
+              ]),
+              Effect.orElseSucceed(() => []),
+            ),
+          ),
+        ),
+        Effect.provideService(PeerRegistryService, peers.value),
+        Effect.provideService(PeerLinks.PeerLinks, links.value),
+        Effect.map((rows) => rows.flat()),
+        Effect.mapError(operationError("reading linked machines")),
+      );
+      const { environmentId, projectId } = target;
+      if (
+        environmentId === undefined ||
+        !machines.some((machine) => machine.environmentId === environmentId)
+      )
+        return { machines };
+      const hostOptions = yield* callCrewSeat({
+        environmentId,
+        action: "options",
+        request: { project_id: projectId },
+        sender: {
+          environmentId: yield* environment.value.getEnvironmentId,
+          threadId: captain.thread.id,
+          title: captain.thread.title,
+        },
+        limits: {
+          runtimeMode: captain.thread.runtimeMode,
+          interactionMode: captain.thread.interactionMode,
+        },
+        success: CrewSeatHostOptions,
+      }).pipe(
+        Effect.provideService(PeerMcpClient.PeerMcpClient, peerClient.value),
+        Effect.mapError(operationError("reading the seat's project options")),
+      );
+      return { machines, hostOptions };
+    });
+
     const preview: CrewProposalServiceShape["preview"] = Effect.fn("j5.a2a.crewProposal.preview")(
       function* (input) {
         const proposal = yield* proposals
@@ -985,6 +1055,13 @@ export const layer = Layer.effect(
             proposalId: proposal.id,
             status: proposal.status,
           });
+        if (input.destinations !== undefined)
+          return {
+            proposalId: proposal.id,
+            approvalToken: "",
+            seats: [],
+            ...(yield* destinations(yield* captainFor(proposal), input.destinations)),
+          };
         const seats = withoutFixedPlan(input.seats ?? proposal.requestedSeats);
         const { existingCrew } = yield* validateProposalSeats(proposal, seats);
         const captain = yield* captainFor(proposal);
@@ -1057,7 +1134,6 @@ export const layer = Layer.effect(
           const launched = yield* fulfil(
             proposal,
             captain,
-            // By name: a seat on another machine resolves there, so it has no entry here.
             withBaseCommits(
               seats,
               seats.map(

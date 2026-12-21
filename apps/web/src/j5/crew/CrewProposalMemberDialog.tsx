@@ -6,12 +6,21 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   CrewMemberModels,
+  CrewProposalPreviewResponse,
   CrewMemberReasoning,
   CrewWorkspaceOptions,
 } from "@t3tools/contracts/j5";
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
 import { m } from "~/i18n/messages";
 
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
+import { previewCrewProposal } from "./crewProposalsClient";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
@@ -51,6 +60,14 @@ export function CrewProposalMemberDialog(props: {
   const gt = useGT();
   const messages = useMessages();
   const [value, setValue] = useState(props.row.value);
+  const [machine, setMachine] = useState(value.host?.environmentId);
+  const [options, setOptions] = useState<CrewProposalPreviewResponse | null>(null);
+  const [destinationError, setDestinationError] = useState<string | null>(null);
+  const projectId = value.host?.environmentId === machine ? value.host?.projectId : undefined;
+  const selected =
+    options?.hostOptions?.selected?.id === projectId ? options?.hostOptions?.selected : undefined;
+  const machines = options?.machines ?? [];
+  const projects = options?.hostOptions?.projects ?? [];
   const [personaInstructions, setPersonaInstructions] = useState<string | null>(null);
   const [seed, setSeed] = useState<Parameters<typeof crewMemberInstructions>[2]>(null);
   const [loadedPersona, setLoadedPersona] = useState<string | null>(null);
@@ -60,6 +77,47 @@ export function CrewProposalMemberDialog(props: {
   const custom = personaId === CUSTOM_AGENT;
   const loadingPersona = !custom && loadedPersona !== personaId;
   const currentDraft = useEffectEvent(() => value);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads destinations through the Captain's link even when a seat's current settings cannot resolve.
+  useEffect(() => {
+    if (!props.environmentId) return;
+    let current = true;
+    void previewCrewProposal(props.environmentId, {
+      proposalId: props.proposalId,
+      destinations: {
+        ...(machine ? { environmentId: machine } : {}),
+        ...(projectId ? { projectId } : {}),
+      },
+    }).then(
+      (response) => {
+        if (!current) return;
+        setOptions(response);
+        setDestinationError(null);
+        const target = response.hostOptions?.selected;
+        if (target && projectId === target.id)
+          setValue((draft) =>
+            draft.workspace
+              ? draft
+              : {
+                  ...draft,
+                  workspace: {
+                    type: "worktree",
+                    baseRef: target.workspace.currentBranch ?? "HEAD",
+                  },
+                },
+          );
+      },
+      (cause: unknown) => {
+        if (current)
+          setDestinationError(
+            failureText(cause, serverLabel(props.environmentId), m(msg("Runtime unavailable")), m),
+          );
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [machine, projectId, props.environmentId, props.proposalId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the chosen persona from the server whenever the choice changes, and drops a stale answer.
   useEffect(() => {
@@ -123,7 +181,8 @@ export function CrewProposalMemberDialog(props: {
       seat: props.previewSeatName,
       agentId: custom ? null : personaId,
       reason: "Member runtime preview",
-      workspace: { type: "shared" as const },
+      ...(value.host ? { host: value.host } : {}),
+      workspace: value.host && value.workspace ? value.workspace : { type: "shared" as const },
       ...(value.modelSelection ? { modelSelection: value.modelSelection } : {}),
       ...(value.runtimeMode ? { runtimeMode: value.runtimeMode } : {}),
       ...(custom ? { instructions: "Crew member" } : {}),
@@ -134,9 +193,15 @@ export function CrewProposalMemberDialog(props: {
     props.proposalId,
     seats,
     props.disabled,
+    machine === undefined ||
+      (projectId !== undefined && selected?.id === projectId && value.workspace !== undefined),
   );
   const runtime = preview.runtimeSeats?.[0];
-  const blocked = props.disabled || loadingPersona || personaError !== null;
+  const blocked =
+    props.disabled ||
+    loadingPersona ||
+    personaError !== null ||
+    (machine !== undefined && (!selected || selected.id !== projectId));
 
   return (
     <Dialog
@@ -167,30 +232,134 @@ export function CrewProposalMemberDialog(props: {
           </DialogClose>
         </div>
         <DialogPanel>
-          <CrewSeatEditor
-            value={value}
-            environmentId={props.environmentId}
-            agents={props.agents}
-            runtime={runtime}
-            workspaceOptions={props.workspaceOptions ?? preview.workspaceOptions}
-            memberModels={props.memberModels}
-            memberReasoning={props.memberReasoning}
-            disabled={props.disabled}
-            loadingInstructions={loadingPersona}
-            onChange={setValue}
-            onMenuOpenChange={() => undefined}
-            onPersonaChange={(agentId) => {
-              setPersonaInstructions(null);
-              setSeed(null);
-              setLoadedPersona(null);
-              setPersonaError(null);
-              const agent = props.agents.find((agent) => agent.personaId === agentId);
-              setValue((draft) => ({
-                ...chooseCrewSeatPersona(draft, agentId),
-                ...(agent ? { seat: agent.displayName, instructions: "" } : {}),
-              }));
-            }}
-          />
+          {machines.length || machine ? (
+            <div className="mb-4 grid min-w-0 grid-cols-1 gap-3 min-[400px]:grid-cols-2">
+              <div className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
+                <span>
+                  <T>Machine</T>
+                </span>
+                <Select
+                  value={machine ?? "local"}
+                  disabled={props.disabled}
+                  onValueChange={(next) => {
+                    if (!next) return;
+                    const target = machines.find(
+                      (entry) => entry.environmentId === next,
+                    )?.environmentId;
+                    setMachine(target);
+                    setDestinationError(null);
+                    setOptions((previous) => {
+                      if (!previous) return null;
+                      const { hostOptions: _old, ...rest } = previous;
+                      return rest;
+                    });
+                    setValue(
+                      ({
+                        host: _host,
+                        modelSelection: _selection,
+                        workspace: _workspace,
+                        ...draft
+                      }) => ({
+                        ...draft,
+                        ...(target ? {} : { workspace: { type: "shared" as const } }),
+                      }),
+                    );
+                  }}
+                >
+                  <SelectTrigger size="lg" aria-label={gt("Machine")}>
+                    <SelectValue>
+                      {machine
+                        ? (machines.find((entry) => entry.environmentId === machine)?.label ??
+                          machine)
+                        : gt("Captain’s machine")}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup alignItemWithTrigger={false}>
+                    <SelectItem value="local">
+                      <T>Captain’s machine</T>
+                    </SelectItem>
+                    {machines.map(({ environmentId, label }) => (
+                      <SelectItem key={environmentId} value={environmentId}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              {machine ? (
+                <div className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
+                  <span>
+                    <T>Project</T>
+                  </span>
+                  <Select
+                    value={projectId ?? null}
+                    disabled={props.disabled || !projects.length}
+                    onValueChange={(next) => {
+                      const project = projects.find(({ id }) => id === next);
+                      if (!project) return;
+                      setValue(({ workspace: _workspace, modelSelection: _model, ...draft }) => ({
+                        ...draft,
+                        host: { environmentId: machine, projectId: project.id },
+                      }));
+                    }}
+                  >
+                    <SelectTrigger size="lg" aria-label={gt("Project")}>
+                      <SelectValue>
+                        {projects.find(({ id }) => id === projectId)?.title ??
+                          projectId ??
+                          (options?.hostOptions
+                            ? projects.length
+                              ? gt("Choose a project")
+                              : gt("No projects yet")
+                            : gt("Loading…"))}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      {projects.map(({ id, title }) => (
+                        <SelectItem key={id} value={id}>
+                          {title}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {destinationError ? (
+            <p role="alert" className="mb-3 text-xs text-destructive">
+              {destinationError}
+            </p>
+          ) : null}
+          {!machine || selected ? (
+            <CrewSeatEditor
+              value={value}
+              environmentId={props.environmentId}
+              agents={props.agents}
+              runtime={runtime}
+              hostProviders={selected?.providers}
+              workspaceOptions={
+                machine ? selected?.workspace : (props.workspaceOptions ?? preview.workspaceOptions)
+              }
+              memberModels={machine ? selected?.models : props.memberModels}
+              memberReasoning={machine ? selected?.reasoning : props.memberReasoning}
+              disabled={props.disabled}
+              loadingInstructions={loadingPersona}
+              onChange={setValue}
+              onMenuOpenChange={() => undefined}
+              onPersonaChange={(agentId) => {
+                setPersonaInstructions(null);
+                setSeed(null);
+                setLoadedPersona(null);
+                setPersonaError(null);
+                const agent = props.agents.find((agent) => agent.personaId === agentId);
+                setValue((draft) => ({
+                  ...chooseCrewSeatPersona(draft, agentId),
+                  ...(agent ? { seat: agent.displayName, instructions: "" } : {}),
+                }));
+              }}
+            />
+          ) : null}
           {personaInstructions !== null &&
           value.instructions.trim() !== personaInstructions.trim() ? (
             <Button

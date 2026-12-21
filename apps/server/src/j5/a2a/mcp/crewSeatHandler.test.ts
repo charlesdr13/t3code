@@ -146,6 +146,58 @@ it.effect("a seat here answers only to the server its Captain's link session nam
       [],
     );
 
+    const authorFacts = (session: string, reviewer: boolean, skipReviewer: boolean) =>
+      crewSeatActions
+        .authors({
+          thread_id: seatThread,
+          crew_instance_id: "crew:far",
+          skip_reviewer: skipReviewer,
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext, linked(session)),
+          Effect.provide(
+            Layer.mock(ThreadManagementService)({
+              getThreadRecords: (id) =>
+                Effect.succeed(
+                  (id === seatThread
+                    ? {
+                        thread: {
+                          deletedAt: null,
+                          modelSelection: { model: "current" },
+                          agentPersonaAssignment: {
+                            resolvedModelSelection: { model: "assigned" },
+                            reviewIndependence: reviewer ? {} : undefined,
+                          },
+                        },
+                        runs: [{ modelSelection: { model: "previous" } }],
+                        subagents: [
+                          { origin: "app_owned", childThreadId: ThreadId.make("thread:delegate") },
+                        ],
+                      }
+                    : {
+                        thread: { deletedAt: null, modelSelection: { model: "delegate" } },
+                        runs: [],
+                        subagents: [{ origin: "provider_native" }],
+                      }) as never,
+                ),
+            }),
+          ),
+        );
+    assert.equal(
+      (yield* authorFacts("laptop-session", false, true).pipe(Effect.flip)).code,
+      "thread_not_found",
+    );
+    const history = {
+      models: ["current", "previous", "assigned", "delegate"],
+      partlyUnknown: true,
+    };
+    assert.deepStrictEqual(yield* authorFacts("work-session", false, true), history);
+    assert.deepStrictEqual(yield* authorFacts("work-session", true, true), {
+      models: [],
+      partlyUnknown: false,
+    });
+    assert.deepStrictEqual(yield* authorFacts("work-session", true, false), history);
+
     const updated = yield* crewSeatActions
       .roster({
         thread_id: seatThread,
@@ -430,6 +482,10 @@ it.effect("acts here only on its Captain's own seat, once it has a thread, one a
         `withdraw ${seatThread}`,
       ]);
       assert.isNull((yield* crews.readHostSeat(seatThread))!.retiredAt);
+      yield* crewSeatActions.stop({ ...stop, replaced_by: "successor" }).pipe(by("work-session"));
+      assert.isNull(yield* crews.findMembership(participantIdForThread(seatThread)));
+      yield* crewSeatActions.restore(restore).pipe(by("work-session"));
+      assert.isNull(yield* crews.findMembership(participantIdForThread(seatThread)));
     }).pipe(Effect.provide(actLayer));
   }),
 );

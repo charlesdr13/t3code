@@ -5,7 +5,11 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { PlaybookStore } from "../playbooks/PlaybookStore.ts";
-import { AgentCrewInstanceService, type AgentCrewInstance } from "./AgentCrewInstanceService.ts";
+import {
+  AgentCrewInstanceService,
+  crewThreads,
+  type AgentCrewInstance,
+} from "./AgentCrewInstanceService.ts";
 import { crewSeatHostView } from "./crewSeatHostView.ts";
 import { A2ALedger } from "./LedgerService.ts";
 import { PeerRegistryService } from "./PeerRegistryService.ts";
@@ -37,10 +41,11 @@ export const projectFleetProject = (input: {
   /** Each linked machine's name, by its environment id, for seats that live there. */
   readonly machines?: ReadonlyMap<string, string>;
   /** Seats here whose Crew and Captain are on another machine, by participant id. */
+  readonly replacedHosts?: ReadonlyMap<string, J5Contracts.ReplacedCrewSeat>;
   readonly hostedSeats?: ReadonlyMap<string, NonNullable<FleetAgent["hostedFor"]>>;
 }): FleetResponse["projects"][number] => {
   const seatByParticipant = new Map<string, FleetAgent["crew"]>();
-  const replacedByParticipant = new Map<string, J5Contracts.ReplacedCrewSeat>();
+  const replacedByParticipant = new Map<string, J5Contracts.ReplacedCrewSeat>(input.replacedHosts);
   for (const crew of input.crews) {
     if (crew.archivedAt !== null) continue;
     for (const member of crew.replaced ?? [])
@@ -73,7 +78,8 @@ export const projectFleetProject = (input: {
   const unrecordedSeats = input.crews.flatMap((crew) =>
     crew.archivedAt !== null
       ? []
-      : crew.members
+      : crewThreads(crew)
+          .filter((member) => !("replacedAt" in member) || member.host !== undefined)
           .filter((member) => !recorded.has(member.participantId))
           .map((member): FleetAgent => ({
             participantId: member.participantId,
@@ -82,6 +88,9 @@ export const projectFleetProject = (input: {
             origin: "agent",
             placementParentId: crew.captainParticipantId,
             crew: seatByParticipant.get(member.participantId) ?? null,
+            ...("replacedAt" in member
+              ? { replaced: replacedByParticipant.get(member.participantId)! }
+              : {}),
             ...(member.host === undefined
               ? {}
               : {
@@ -201,17 +210,28 @@ export const makeFleetRead = Effect.gen(function* () {
         readonly crew_display_name: string;
         readonly seat_name: string;
         readonly captain_environment_id: string;
+        readonly crew_instance_id: string;
+        readonly replaced_by_seat: string | null;
       }>`
-        SELECT participant_id, crew_display_name, seat_name, captain_environment_id
-        FROM j5_crew_host_seat WHERE retired_at IS NULL
+        SELECT participant_id, crew_display_name, seat_name, captain_environment_id, crew_instance_id, replaced_by_seat
+        FROM j5_crew_host_seat WHERE retired_at IS NULL OR replaced_by_seat IS NOT NULL
       `;
       const hostedSeats = new Map<string, NonNullable<FleetAgent["hostedFor"]>>();
+      const replacedHosts = new Map<string, J5Contracts.ReplacedCrewSeat>();
       for (const row of hostedRows)
-        hostedSeats.set(row.participant_id, {
-          crewName: row.crew_display_name,
-          seat: row.seat_name,
-          captainMachine: yield* machineName(row.captain_environment_id),
-        });
+        if (row.replaced_by_seat !== null)
+          replacedHosts.set(row.participant_id, {
+            crewInstanceId: row.crew_instance_id,
+            crewName: row.crew_display_name,
+            seat: row.seat_name,
+            replacedBy: row.replaced_by_seat,
+          });
+        else
+          hostedSeats.set(row.participant_id, {
+            crewName: row.crew_display_name,
+            seat: row.seat_name,
+            captainMachine: yield* machineName(row.captain_environment_id),
+          });
       const machines = new Map<string, string>();
       const result: Array<FleetResponse["projects"][number]> = [];
       const remoteDeliveryAlarms: NonNullable<FleetResponse["remoteDeliveryAlarms"]>[number][] = [];
@@ -315,7 +335,7 @@ export const makeFleetRead = Effect.gen(function* () {
             });
           }
         for (const crew of projectCrews)
-          for (const member of crew.members)
+          for (const member of crewThreads(crew))
             if (member.host !== undefined && !machines.has(member.host.environmentId))
               machines.set(
                 member.host.environmentId,
@@ -332,6 +352,7 @@ export const makeFleetRead = Effect.gen(function* () {
             outsideAgentNames,
             machines,
             hostedSeats,
+            replacedHosts,
           }),
         );
       }

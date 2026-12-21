@@ -1,4 +1,14 @@
-import { EnvironmentId, type OrchestrationV2Run, type ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  type OrchestrationV2Run,
+  type ThreadId,
+} from "@t3tools/contracts";
+import type { CrewSeatHostOptions } from "@t3tools/contracts/j5";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { ServerSettingsService } from "../../../serverSettings.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { SpawnWorkspaceService, namedBaseRefs, resolveSpawnWorkspace } from "../spawnWorkspace.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -23,15 +33,20 @@ import {
 } from "../AgentCrewInstanceService.ts";
 import { ArchiveAgentService } from "../ArchiveAgentService.ts";
 import { A2AArchiveFacts } from "../ArchiveFactsService.ts";
+import { resolveReviewAuthors } from "../../agents/agentPersonaReviewIndependence.ts";
 import { CrewLaunchService } from "../CrewLaunchService.ts";
 import { archiveSeat, moveSeat, restoreSeat, stopSeat } from "../crewSeatActs.ts";
 import { CrewWorktrees } from "../CrewWorktrees.ts";
 import {
   CrewSeatArchiveRequest,
   CrewSeatArchiveResult,
+  CrewSeatAuthorsRequest,
+  type CrewSeatAuthorsResult,
   CrewSeatFactsRequest,
   CrewSeatFactsResult,
   CrewSeatLaunchRequest,
+  CrewSeatPreviewRequest,
+  CrewSeatPinRequest,
   CrewSeatRestoreRequest,
   CrewSeatRestoreResult,
   CrewSeatSettleRequest,
@@ -56,6 +71,11 @@ import { PeerDirectory } from "../PeerDirectory.ts";
 import { recordPeerRoute } from "../peerCounterparty.ts";
 import { j5Writes } from "./outsideAgent.ts";
 
+const decodePin = Schema.decodeUnknownEffect(CrewSeatPinRequest);
+const decodeOptions = Schema.decodeUnknownEffect(
+  Schema.Struct({ project_id: Schema.optional(ProjectId) }),
+);
+const decodePreview = Schema.decodeUnknownEffect(CrewSeatPreviewRequest);
 const decodeLaunch = Schema.decodeUnknownEffect(CrewSeatLaunchRequest);
 const decodeRoster = Schema.decodeUnknownEffect(CrewSeatRosterRequest);
 const decodeWatch = Schema.decodeUnknownEffect(CrewSeatWatchRequest);
@@ -155,17 +175,94 @@ const captainServer = Effect.fn("j5.a2a.crewSeat.captainServer")(function* () {
   return { environmentId, name, client };
 });
 
-const launch = Effect.fn("j5.a2a.crewSeat.launch")(function* (raw: unknown) {
-  const server = yield* captainServer();
-  const request = yield* decodeLaunch(raw).pipe(
-    Effect.mapError(
-      () =>
-        new CrewSeatRefusal({
-          code: "invalid_request",
-          message: "The seat request didn't match this version of J5. Update both machines.",
-        }),
-    ),
+const pin = Effect.fn("j5.a2a.crewSeat.pin")(function* (raw: unknown) {
+  yield* captainServer();
+  const { project_id, workspace } = yield* decodePin(raw).pipe(Effect.mapError(failedHere));
+  if (workspace.type !== "worktree")
+    return yield* refuse("invalid_request", "Only a new worktree has a base to pin.");
+  const checkout = yield* (yield* SpawnWorkspaceService).inspect({
+    projectId: project_id,
+    checkBranches: workspace.branch !== undefined,
+    baseRefs: namedBaseRefs([workspace]),
+    pinBases: true,
+    existingWorktreePaths: [],
+  });
+  const resolved = yield* Effect.fromResult(resolveSpawnWorkspace(checkout, workspace)).pipe(
+    Effect.mapError(failedHere),
   );
+  if (resolved.type !== "worktree" || !resolved.baseCommit)
+    return yield* refuse("invalid_request", "The base commit could not be resolved here.");
+  return { baseCommit: resolved.baseCommit };
+});
+
+const options = Effect.fn("j5.a2a.crewSeat.options")(function* (raw: unknown) {
+  yield* captainServer();
+  const { project_id } = yield* decodeOptions(raw).pipe(Effect.mapError(failedHere));
+  const projects = (yield* (yield* ProjectService)
+    .listShells()
+    .pipe(Effect.mapError(failedHere))).map(({ id, title }) => ({ id, title }));
+  if (project_id === undefined || !projects.some(({ id }) => id === project_id))
+    return { projects };
+  const workspace = yield* (yield* SpawnWorkspaceService).workspaceOptions({
+    projectId: project_id,
+    worktreePath: null,
+  });
+  const settings = yield* (yield* ServerSettingsService).getSettings.pipe(
+    Effect.mapError(failedHere),
+  );
+  const lists = resolveProjectSettings(settings, project_id).settings;
+  // Leave provider account details, skills and runtime paths on the host.
+  const providers = (yield* (yield* ProviderRegistry).getProviders)
+    .filter(
+      (p) =>
+        p.enabled &&
+        p.installed &&
+        p.status === "ready" &&
+        p.availability !== "unavailable" &&
+        p.auth.status !== "unauthenticated",
+    )
+    .map(
+      ({
+        instanceId,
+        driver,
+        displayName,
+        enabled,
+        installed,
+        status,
+        auth,
+        checkedAt,
+        models,
+      }) => ({
+        instanceId,
+        driver,
+        displayName,
+        enabled,
+        installed,
+        status,
+        auth: { status: auth.status },
+        checkedAt,
+        models,
+        version: null,
+        skills: [],
+        slashCommands: [],
+      }),
+    );
+  return {
+    projects,
+    selected: {
+      id: project_id,
+      workspace,
+      providers,
+      models: lists.crewMemberModels,
+      reasoning: lists.crewMemberReasoning,
+    },
+  } satisfies CrewSeatHostOptions;
+});
+
+const hostInput = Effect.fn("j5.a2a.crewSeat.hostInput")(function* (
+  request: CrewSeatPreviewRequest,
+) {
+  const server = yield* captainServer();
   const definition =
     request.seat.persona === undefined
       ? undefined
@@ -191,6 +288,71 @@ const launch = Effect.fn("j5.a2a.crewSeat.launch")(function* (raw: unknown) {
   // any seat, a person's pick included, within the link's own level towards this machine.
   const narrowed = clientModeCeiling(server.client).runtimeMode;
   const sent = request.caller_access.runtime_mode;
+  return {
+    captainServer: {
+      environmentId: server.environmentId,
+      name: server.name,
+      access: {
+        runtimeMode: runtimeModeRank(sent) < runtimeModeRank(narrowed) ? sent : narrowed,
+        sandbox: request.caller_access.sandbox,
+      },
+      linkLevel: clientModeCeiling({ ...server.client, narrowedTo: undefined }).runtimeMode,
+    },
+    pick: request.pick_source,
+    captain: {
+      participantId: request.captain.participant_id,
+      threadId: request.captain.thread_id,
+      ledgerProjectId: request.captain.project_id,
+      interactionMode: request.captain.interaction_mode,
+      modelSelection: request.captain.model_selection,
+    },
+    seat: {
+      name: request.seat.name,
+      agentId: request.seat.persona ?? null,
+      reason: request.seat.reason,
+      instructions: request.seat.instructions,
+      personaInstructions: request.seat.persona_instructions,
+      modelSelection: request.seat.model_selection,
+      runtimeMode: request.seat.runtime_mode,
+      reviews: request.seat.reviews,
+      workspace: request.seat.workspace,
+      allowOnce: request.seat.allow_once,
+    },
+    definition: definition === undefined ? undefined : definition.success,
+    reviewAuthorModels: request.review_author_models,
+    reviewAuthorsPartlyUnknown: request.review_authors_partly_unknown,
+    project: { id: project.value.id, title: project.value.title },
+    escalationId: request.escalation_id,
+  };
+});
+
+const preview = Effect.fn("j5.a2a.crewSeat.preview")(function* (raw: unknown) {
+  const request = yield* decodePreview(raw).pipe(
+    Effect.mapError(
+      () =>
+        new CrewSeatRefusal({
+          code: "invalid_request",
+          message: "The seat request didn't match this version of J5. Update both machines.",
+        }),
+    ),
+  );
+  const input = yield* hostInput(request);
+  return yield* (yield* CrewLaunchService)
+    .previewHostSeat(input)
+    .pipe(Effect.mapError((error) => launchRefusal(error, request.escalation_id)));
+});
+
+const launch = Effect.fn("j5.a2a.crewSeat.launch")(function* (raw: unknown) {
+  const request = yield* decodeLaunch(raw).pipe(
+    Effect.mapError(
+      () =>
+        new CrewSeatRefusal({
+          code: "invalid_request",
+          message: "The seat request didn't match this version of J5. Update both machines.",
+        }),
+    ),
+  );
+  const input = yield* hostInput(request);
   // Before the seat exists: a route alone is harmless, and a failure to write one then makes
   // nothing, so the Captain's server is right to read it as a refusal.
   yield* recordRoutes(request.routes, {
@@ -199,45 +361,15 @@ const launch = Effect.fn("j5.a2a.crewSeat.launch")(function* (raw: unknown) {
   });
   const { outcome, agentDisplayName } = yield* (yield* CrewLaunchService)
     .launchHostSeat({
-      captainServer: {
-        environmentId: server.environmentId,
-        name: server.name,
-        access: {
-          runtimeMode: runtimeModeRank(sent) < runtimeModeRank(narrowed) ? sent : narrowed,
-          sandbox: request.caller_access.sandbox,
-        },
-        linkLevel: clientModeCeiling({ ...server.client, narrowedTo: undefined }).runtimeMode,
-      },
-      pick: request.pick_source,
+      ...input,
+      previewToken: request.preview_token,
+      roster: request.roster,
+      threadId: request.thread_id,
       crew: {
         instanceId: request.crew.instance_id,
         displayName: request.crew.display_name,
         brief: request.crew.brief,
       },
-      captain: {
-        participantId: request.captain.participant_id,
-        threadId: request.captain.thread_id,
-        ledgerProjectId: request.captain.project_id,
-        interactionMode: request.captain.interaction_mode,
-        modelSelection: request.captain.model_selection,
-      },
-      roster: request.roster,
-      seat: {
-        name: request.seat.name,
-        agentId: request.seat.persona ?? null,
-        reason: request.seat.reason,
-        instructions: request.seat.instructions,
-        modelSelection: request.seat.model_selection,
-        runtimeMode: request.seat.runtime_mode,
-        reviews: request.seat.reviews,
-        workspace: request.seat.workspace,
-        allowOnce: request.seat.allow_once,
-      },
-      definition: definition === undefined ? undefined : definition.success,
-      reviewAuthorModels: request.review_author_models,
-      threadId: request.thread_id,
-      project: { id: project.value.id, title: project.value.title },
-      escalationId: request.escalation_id,
     })
     .pipe(Effect.mapError((error) => launchRefusal(error, request.escalation_id)));
   return {
@@ -466,6 +598,14 @@ const stop = Effect.fn("j5.a2a.crewSeat.stop")(function* (raw: unknown) {
     { commandId: request.command_id, byAgent: request.by_agent },
   ).pipe(Effect.mapError(failedHere));
   if (result === "never_created") return yield* notHereYet(seat.threadId);
+  if (request.replaced_by !== undefined)
+    yield* (yield* AgentCrewInstanceService)
+      .setHostSeatRetired(
+        seat.threadId,
+        DateTime.formatIso(yield* DateTime.now),
+        request.replaced_by,
+      )
+      .pipe(Effect.mapError(failedHere));
   return { result } satisfies typeof CrewSeatStopResult.Type;
 });
 
@@ -475,6 +615,14 @@ const seatHome = Effect.fn("j5.a2a.crewSeat.seatHome")(function* (threadId: Thre
     .readForThread(threadId)
     .pipe(Effect.mapError(failedHere));
   return home.state === "registered" ? home.projectId : null;
+});
+
+const authors = Effect.fn("j5.a2a.crewSeat.authors")(function* (raw: unknown) {
+  const { request, seat } = yield* seatAct(raw, CrewSeatAuthorsRequest);
+  const { models, partlyUnknown } = yield* resolveReviewAuthors({
+    threads: [{ threadId: seat.threadId, named: true, skipReviewer: request.skip_reviewer }],
+  }).pipe(Effect.mapError(failedHere));
+  return { models, partlyUnknown } satisfies typeof CrewSeatAuthorsResult.Type;
 });
 
 const facts = Effect.fn("j5.a2a.crewSeat.facts")(function* (raw: unknown) {
@@ -581,7 +729,18 @@ const restore = Effect.fn("j5.a2a.crewSeat.restore")(function* (raw: unknown) {
 });
 
 /** Each action, for its tests. */
-export const crewSeatActions = { launch, roster, watch, stop, facts, archive, settle, restore };
+export const crewSeatActions = {
+  preview,
+  launch,
+  roster,
+  watch,
+  stop,
+  authors,
+  facts,
+  archive,
+  settle,
+  restore,
+};
 
 /** `j5_crew_seat` on the machine a seat lives on: each action runs the Crew code a seat here gets. */
 export const crewSeatHandler = j5Writes(
@@ -589,6 +748,12 @@ export const crewSeatHandler = j5Writes(
     Effect.gen(function* () {
       // Exhaustive over the actions, so a new one is a type error until it has its handler.
       switch (input.action) {
+        case "pin":
+          return yield* pin(input.request);
+        case "options":
+          return yield* options(input.request);
+        case "preview":
+          return yield* preview(input.request);
         case "launch":
           return yield* launch(input.request);
         case "roster":
@@ -597,6 +762,8 @@ export const crewSeatHandler = j5Writes(
           return yield* watch(input.request);
         case "stop":
           return yield* stop(input.request);
+        case "authors":
+          return yield* authors(input.request);
         case "facts":
           return yield* facts(input.request);
         case "archive":

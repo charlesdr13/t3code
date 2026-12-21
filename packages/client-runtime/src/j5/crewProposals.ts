@@ -75,15 +75,24 @@ export const describeCrewSeatWorkspace = (
 export const crewPreviewIsComplete = (
   data: Pick<CrewProposalPreviewResponse, "proposalId" | "approvalToken" | "seats">,
   proposalId: string,
-  seats: ReadonlyArray<Pick<CrewProposalSeat, "seat">>,
+  seats: ReadonlyArray<Pick<CrewProposalSeat, "seat" | "host">>,
 ): boolean =>
   data.proposalId === proposalId &&
   data.approvalToken.length > 0 &&
   data.seats.length === seats.length &&
-  seats.every((seat) => data.seats.filter((row) => row.seat === seat.seat).length === 1);
+  seats.every(
+    (seat) =>
+      data.seats.filter(
+        (row) =>
+          row.seat === seat.seat &&
+          row.host?.environmentId === seat.host?.environmentId &&
+          row.host?.projectId === seat.host?.projectId &&
+          (!seat.host || (row.workspace !== undefined && row.workspace.type !== "shared")),
+      ).length === 1,
+  );
 
 const seatSettings = (seat: CrewProposalSeat) =>
-  JSON.stringify([seat.agentId, seat.modelSelection, seat.runtimeMode, seat.workspace]);
+  JSON.stringify([seat.agentId, seat.modelSelection, seat.runtimeMode, seat.host, seat.workspace]);
 
 /**
  * The previewed runtime rows still true for the seats on screen: a seat whose settings changed

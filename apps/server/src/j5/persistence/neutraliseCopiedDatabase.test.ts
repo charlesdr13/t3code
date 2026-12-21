@@ -111,6 +111,9 @@ const seed = Effect.fn("test.j5.neutralise.seed")(function* () {
   yield* sql`UPDATE j5_agent_crew_member
     SET host_environment_id = 'env-pushed', host_owed_archive_json = '{}'
     WHERE crew_instance_id = 'crew-retired'`;
+  yield* sql`INSERT INTO j5_agent_crew_replaced_member
+    (crew_instance_id, participant_id, seat_name, thread_id, added_version, replaced_by_seat, replaced_by_participant_id, replaced_at, host_owed_stop_json)
+    VALUES ('crew-retired', 'agent:old', 'builder', 'thread-old', 1, 'builder', 'agent:crew-retired', ${at}, '{}')`;
   // One per archive of the Crew: an earlier one, answered, and the current one, still open.
   for (const [id, archivedAt, decidedAt] of [
     ["cleanup-decided", "2026-07-01T00:00:00.000Z", at],
@@ -191,9 +194,13 @@ const actingRows = Effect.fn("test.j5.neutralise.actingRows")(function* () {
       "j5_a2a_exchange WHERE status = 'open' AND receiver_id NOT LIKE 'human:%'",
     ),
     crews: yield* count("j5_agent_crew_instance WHERE archived_at IS NULL"),
-    crewOwedActs: yield* count(
-      "j5_agent_crew_member WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL",
-    ),
+    crewOwedActs:
+      (yield* count(
+        "j5_agent_crew_member WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL",
+      )) +
+      (yield* count(
+        "j5_agent_crew_replaced_member WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL",
+      )),
     crewWorktrees: yield* count("j5_crew_worktree"),
     crewWorktreeCleanups: yield* count("j5_crew_worktree_cleanup WHERE decided_at IS NULL"),
     crewLaunchReports: yield* count(
@@ -250,7 +257,7 @@ it.layer(NodeServices.layer)("neutraliseCopiedDatabase", (it) => {
         deliveries: 3,
         exchanges: 1,
         crews: 1,
-        crewOwedActs: 1,
+        crewOwedActs: 2,
         crewWorktrees: 2,
         crewWorktreeCleanups: 1,
         crewLaunchReports: 1,

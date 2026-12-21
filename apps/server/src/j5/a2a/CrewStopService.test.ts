@@ -373,7 +373,7 @@ it.effect("stops a seat on another machine there, and owes the stop while it doe
     const answer = { next: Effect.void as Effect.Effect<unknown, OrchestratorMcpFailure> };
     const database = NodeSqliteClient.layer({ filename: ":memory:" });
     const layer = crewStopLayer.pipe(
-      Layer.provideMerge(
+      Layer.provide(
         Layer.mergeAll(
           Layer.mock(ThreadManagementService)({ getThreadShell: () => Effect.succeed(null) }),
           Layer.mock(A2AArchiveFacts)({}),
@@ -480,7 +480,7 @@ it.effect("stops a seat on another machine there, and owes the stop while it doe
       assert.equal((yield* stop(null)).members[0]?.result, "stop_owed");
 
       // Shown once and no longer there: this machine no longer follows it (Jackson, 2026-12-02).
-      yield* crews.recordHostRead("crew:far", "sitter", {
+      yield* crews.recordHostRead("crew:far", (yield* crews.read("crew:far"))!.members[0]!, {
         shellJson: "{}",
         notStarted: false,
         readAt: DateTime.formatIso(createdAt),

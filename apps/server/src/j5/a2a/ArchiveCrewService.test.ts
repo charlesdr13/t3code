@@ -217,7 +217,7 @@ const fixture = Effect.gen(function* () {
                   : null,
               ),
             ),
-          oweHost: (_id, seatName) => Ref.update(owed, (items) => [...items, seatName]),
+          oweHost: (_id, { seatName }) => Ref.update(owed, (items) => [...items, seatName]),
           markHostGone: () => Effect.void,
           markArchived: (id, archivedAt) =>
             Effect.all(
@@ -786,7 +786,8 @@ it.effect(
   "archives a seat on another machine there, and owes it while that machine doesn't answer",
   () =>
     Effect.gen(function* () {
-      const { layer, input, sitter, hostAnswers, hostCalls, owed, crewArchivedAt } = yield* fixture;
+      const { layer, input, sitter, replaced, hostAnswers, hostCalls, owed, crewArchivedAt } =
+        yield* fixture;
       const noFacts = { openExchanges: [], runningTurn: null };
       yield* Ref.set(sitter, {
         seatName: "sitter",
@@ -835,16 +836,27 @@ it.effect(
           "archived",
         );
 
-        // Unanswered: the Crew still retires, and the seat's archive is owed.
+        const far = (yield* Ref.get(sitter))!;
+        yield* Ref.set(replaced, [
+          {
+            ...far,
+            seatName: "critic",
+            replacedBySeat: "critic",
+            replacedByParticipantId: critic,
+            replacedAt: "2026-09-09T16:30:00.000Z",
+          },
+        ]);
+        yield* Ref.set(sitter, null);
+        // Unanswered: the Crew still retires, and the former member's archive is owed.
         yield* Ref.set(crewArchivedAt, null);
         yield* Ref.set(hostAnswers, {});
         yield* Ref.set(hostCalls, []);
         const owing = yield* service.archive({ ...byPerson, clientRequestKey: "archive-2" });
         assert.equal(
-          owing.members.find((member) => member.seatName === "sitter")?.result,
+          owing.members.find((member) => member.seatName === "critic (replaced)")?.result,
           "archive_owed",
         );
-        assert.deepStrictEqual(yield* Ref.get(owed), ["sitter"]);
+        assert.deepStrictEqual(yield* Ref.get(owed), ["critic (replaced)"]);
         // Its facts went unanswered, so it is owed without a second wait under the Crew's lock.
         assert.deepStrictEqual(yield* Ref.get(hostCalls), ["facts"]);
       }).pipe(Effect.provide(layer));

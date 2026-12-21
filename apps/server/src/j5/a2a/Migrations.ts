@@ -84,6 +84,7 @@ import Migration0081 from "./migrations/081_PlaybookRuntimeHolders.ts";
 import Migration0082 from "./migrations/082_PlaybookCancellation.ts";
 import Migration0083 from "./migrations/083_PlaybookCheckpoints.ts";
 import Migration0084 from "./migrations/084_PlaybookRequiredPersonas.ts";
+import Migration0085 from "./migrations/085_ReplacedCrewHosts.ts";
 
 export const J5_A2A_MIGRATIONS_TABLE = "j5_a2a_migrations";
 
@@ -177,6 +178,7 @@ export const migrationEntries = [
   [82, "PlaybookCancellation", Migration0082],
   [83, "PlaybookCheckpoints", Migration0083],
   [84, "PlaybookRequiredPersonas", Migration0084],
+  [85, "ReplacedCrewHosts", Migration0085],
 ] as const;
 
 const makeMigrationLoader = (throughId?: number) =>

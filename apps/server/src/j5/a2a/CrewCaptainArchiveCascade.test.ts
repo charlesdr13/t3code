@@ -937,6 +937,21 @@ it.effect(
       const cleared = yield* Ref.make<ReadonlyArray<string>>([]);
       const far = (archivedAt: string | null): AgentCrewInstance => ({
         ...crew("crew:far", archivedAt),
+        replaced: [
+          {
+            seatName: "builder",
+            agentId: null,
+            participantId: ParticipantId.make("agent:old"),
+            threadId: ThreadId.make("thread:old"),
+            replacedBySeat: "builder",
+            replacedByParticipantId: crew("crew:far", archivedAt).members[0]!.participantId,
+            replacedAt: "2026-09-15T10:00:00.000Z",
+            host: {
+              environmentId: EnvironmentId.make("environment:mac"),
+              projectId: ProjectId.make("project:mac-app"),
+            },
+          },
+        ],
         members: [
           {
             ...crew("crew:far", archivedAt).members[0]!,
@@ -991,7 +1006,7 @@ it.effect(
                   })),
                 });
               },
-              clearHostOwed: (_id, seatName, act) =>
+              clearHostOwed: (_id, { seatName }, act) =>
                 Ref.update(cleared, (items) => [
                   ...items,
                   `${seatName}:${"archive" in act ? act.archive.archiveCommandId : "stop"}`,
@@ -1040,8 +1055,11 @@ it.effect(
         );
         assert.deepStrictEqual(
           (yield* Ref.get(sent)).map(({ action }) => action),
-          ["restore"],
+          ["restore", "restore"],
         );
+        assert.deepInclude((yield* Ref.get(sent))[1]!.request as object, {
+          thread_id: "thread:old",
+        });
         assert.deepStrictEqual(yield* Ref.get(cleared), ["builder:archive:newer"]);
       }).pipe(Effect.provide(layer));
     }),

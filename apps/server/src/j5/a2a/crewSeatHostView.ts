@@ -3,7 +3,7 @@ import type { CrewSeatHostView } from "@t3tools/contracts/j5";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { AgentCrewMember, CrewSeatHost } from "./AgentCrewInstanceService.ts";
+import type { CrewThread, CrewSeatHost } from "./AgentCrewInstanceService.ts";
 
 const decodeShell = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadShell)),
@@ -11,7 +11,7 @@ const decodeShell = Schema.decodeUnknownOption(
 
 /** A seat on another machine as its clients show it: what its follower last read there. */
 export const crewSeatHostView = (
-  member: AgentCrewMember & { readonly host: CrewSeatHost },
+  member: CrewThread & { readonly host: CrewSeatHost },
   machine: string | null,
 ): CrewSeatHostView => ({
   environmentId: member.host.environmentId,

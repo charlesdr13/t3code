@@ -37,6 +37,7 @@ import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { DocumentText } from "../../../provider/DocumentText.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import {
   AgentPersonaEscalations,
   AllowOnceInput,
@@ -521,6 +522,20 @@ const CrewSeatRuntimeMode = RuntimeMode.annotate({
     "Custom seats only: access mode. Omit for full-access on a roster the user approves, or for the Captain's own access when the seat is approved automatically, which also caps it.",
 });
 
+const crewSeatHost = {
+  environment_id: Schema.optional(
+    EnvironmentId.annotate({
+      description:
+        "A linked J5 machine from t3_environment_links: seat the member there, in its project named by project_id (t3_project_list with that environmentId), on a new worktree or one of its worktrees. Omit to seat it here.",
+    }),
+  ),
+  project_id: Schema.optional(
+    LedgerProjectId.annotate({
+      description: "With environment_id: the project there the seat joins.",
+    }),
+  ),
+};
+
 export const J5CrewSeatInput = Schema.Struct({
   seat: CrewSeatName,
   persona: Schema.optional(CrewSeatPersona),
@@ -531,6 +546,7 @@ export const J5CrewSeatInput = Schema.Struct({
   instructions: Schema.optional(CrewText),
   reviews: Schema.optional(CrewSeatReviews),
   workspace: CrewSeatWorkspace,
+  ...crewSeatHost,
 });
 
 export const J5ProposeCrewInput = Schema.Struct({
@@ -557,17 +573,7 @@ export const J5RequestCrewMemberInput = Schema.Struct({
   reviews: Schema.optional(CrewSeatReviews),
   replaces: Schema.optional(CrewSeatReplaces),
   workspace: CrewSeatWorkspace,
-  environment_id: Schema.optional(
-    EnvironmentId.annotate({
-      description:
-        "A linked J5 machine from t3_environment_links: seat the member there, in its project named by project_id (t3_project_list with that environmentId), on a new worktree or one of its worktrees. Omit to seat it here.",
-    }),
-  ),
-  project_id: Schema.optional(
-    LedgerProjectId.annotate({
-      description: "With environment_id: the project there the seat joins.",
-    }),
-  ),
+  ...crewSeatHost,
   client_request_id: Schema.optional(NonEmptyString),
 });
 export type J5RequestCrewMemberInput = typeof J5RequestCrewMemberInput.Type;
@@ -688,7 +694,7 @@ const J5_PERSONA_DESCRIPTION =
   "This server's persona library, which everyone on it runs. list: each persona's purpose, access, whether it can start now, and its ordered model entries; independent_reviewer marks one that prefers a model that didn't write the work it reviews. read (persona_id): one persona's YAML as Settings exports it, its digest, where it comes from, and whether it overrides a folder persona or is turned off. propose (mode, persona_id): draft a persona for an Owner to save; it saves nothing. create needs display_name, description, instructions, access and models; edit needs expected_digest from read and only the fields that change. An edit of a team (folder) persona saves as an environment override that hides later team updates. Removing, restoring, turning personas on or off, and sharing stay in Settings.";
 
 export const J5_PROPOSE_CREW_DESCRIPTION =
-  "Put members on a Crew, the second of the two ways to get help (the first is a subagent). Propose the crew you need for the brief you were given. Use it when the user asks for a crew, or when the work needs workers who must respond to each other, such as a builder and reviewers iterating on a change; independent assignments go to subagents instead. Mix saved personas and custom seats in the same roster: call j5_persona list when choosing a saved persona, or leave persona unset for a custom seat with its own instructions (required) and the brief. Custom seats inherit your harness, model, and reasoning by default and, unless you set runtime_mode, run with full-access on a roster the user approves and with your own access when it is auto-approved; to choose different ones, set model_selection (instanceId, model, options) and/or runtime_mode using orchestrator_capabilities. A custom seat's model and reasoning level, yours included, must be ones the project's Models for custom members lists allow; an ineligible one is refused with the eligible ones. Saved personas are proposed with their own configuration; only the human may override their runtime before approval. A persona seat marked independent_reviewer prefers a model none of the seats it reviews runs on: every seat that is not a reviewer, unless reviews names some. When a roster is auto-approved, no seat may have more access than you run with, and persona seats use only their models checked in Models for custom members. " +
+  "Propose a Crew for your brief, the second of the two ways to get help (the first is a subagent). Use it when the user asks for a crew, or when workers must respond to each other, such as a builder and reviewers iterating on a change. Give independent assignments to subagents. Mix saved personas and custom seats. Call j5_persona list to choose a saved persona. For a custom seat, omit persona and supply instructions. It gets the brief and inherits your harness, model and reasoning. Access defaults to full-access on a roster the user approves and your own access on auto-approval. Use orchestrator_capabilities to override model_selection (instanceId, model, options) or runtime_mode or both. The project's Models for custom members lists must allow each custom seat's model and reasoning level, yours included. A refusal lists eligible choices. Saved personas are proposed with their own configuration; only the human may override their runtime before approval. A persona seat marked independent_reviewer prefers a model none of the seats it reviews runs on: every seat that is not a reviewer, unless reviews names some. When a roster is auto-approved, no seat may have more access than you run with, and persona seats use only their models checked in Models for custom members. " +
   BLOCKED_PERSONA_TOOL_TEXT +
   " Every seat names its workspace, with the same three choices as j5_spawn_agent. Name the crew for what it is for and give each seat a short lowercase-hyphen name like code-reviewer. By default the user reviews and edits the roster in this thread, then approves or declines. It never waits in anyone's Inbox, so when you tell someone where to approve it, name this thread, even if another agent said Inbox. If Auto-approve new Crews is on for your project, the proposed roster is created immediately with no approval card. The result says whether it is open or approved; the launch report arrives here once creation finishes or fails. Approval creates seats without starting turns. Send each member its first assignment when it has work. If you own a playbook run, hand off steps to eligible members using the playbook tools. Reuse finished members for follow-up work in the same thread. On a roster the user approves, each seat keeps its configured access and tool approvals, which may exceed yours. You become the crew's Captain and may command several crews at once; later requests, stops, and archives name the crew they mean. Use j5_send_message for member-to-member, member-to-Captain, and Captain-to-Captain coordination, including findings and direct results; artifacts do not gate these conversations. Members run their own review loops and message you only for a review pass, a blocker, a disagreement they could not settle, or their final result or step report; you resolve technical disagreements within the agreed scope and ask the user only when product intent or their judgment is needed. Reuse client_request_id to retry safely; a changed request is refused, so use a fresh one for new work. This tool works under every sandbox and approval policy, including approval policy never; never refuse the brief because approvals are disabled.";
 
@@ -966,6 +972,9 @@ const J5CrewSeatTool = Tool.make(CREW_SEAT_TOOL, {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     CrewLaunchService,
+    ProviderRegistry,
+    ServerSettingsService,
+    SpawnWorkspaceService,
     ArchiveAgentService,
     A2AArchiveFacts,
     CrewWorktrees,

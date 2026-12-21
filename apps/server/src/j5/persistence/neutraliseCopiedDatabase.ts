@@ -150,13 +150,18 @@ export const neutraliseJ5State = Effect.fn("j5.neutraliseJ5State")(function* () 
           WHERE archived_at IS NULL
           RETURNING id`,
       );
-      const crewOwedActs = yield* count(
-        "j5_agent_crew_member",
-        sql`UPDATE j5_agent_crew_member
+      let crewOwedActs = 0;
+      for (const table of ["j5_agent_crew_member", "j5_agent_crew_replaced_member"]) {
+        if (
+          !(yield* sql`SELECT 1 FROM pragma_table_info(${table}) WHERE name = 'host_owed_stop_json'`)
+            .length
+        )
+          continue;
+        crewOwedActs += (yield* sql`UPDATE ${sql(table)}
           SET host_owed_stop_json = NULL, host_owed_archive_json = NULL
           WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL
-          RETURNING thread_id`,
-      );
+          RETURNING thread_id`).length;
+      }
       const crewWorktrees = yield* count(
         "j5_crew_worktree",
         sql`DELETE FROM j5_crew_worktree RETURNING thread_id`,

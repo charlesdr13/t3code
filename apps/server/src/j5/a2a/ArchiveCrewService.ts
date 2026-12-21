@@ -21,7 +21,8 @@ import {
   AgentCrewInstanceService,
   crewArchiveThreads,
   type AgentCrewInstance,
-  type AgentCrewMember,
+  type CrewThread,
+  crewThreads,
   type CrewSeatHost,
 } from "./AgentCrewInstanceService.ts";
 import {
@@ -253,14 +254,14 @@ const payloadFor = (input: ArchiveCrewInput, facts: ArchiveCrewConsequenceFacts)
   })),
 });
 
-type HostedMember = AgentCrewMember & { readonly host: CrewSeatHost };
+type HostedMember = CrewThread & { readonly host: CrewSeatHost };
 
 /** The seat on another machine behind this thread, if it is one. */
 const hostedMember = (
   instance: AgentCrewInstance,
   threadId: ThreadId,
 ): HostedMember | undefined => {
-  const member = instance.members.find((candidate) => candidate.threadId === threadId);
+  const member = crewThreads(instance).find((candidate) => candidate.threadId === threadId);
   return member?.host === undefined ? undefined : { ...member, host: member.host };
 };
 
@@ -445,7 +446,7 @@ export const layer = Layer.effect(
         archiveCommandId: ids.archiveCommandId,
       };
       const owe = crews
-        .oweHost(instance.id, member.seatName, { archive: owed })
+        .oweHost(instance.id, member, { archive: owed })
         .pipe(Effect.as("archive_owed" as const));
       if (unanswered) return yield* owe;
       const archived = yield* onHost(
@@ -463,7 +464,7 @@ export const layer = Layer.effect(
       ).pipe(Effect.result);
       if (Result.isSuccess(archived)) return archived.success.result;
       if (!(yield* seatEnded(member, archived.failure, links))) return yield* owe;
-      yield* crews.markHostGone(instance.id, member.seatName, {
+      yield* crews.markHostGone(instance.id, member, {
         goneAt: DateTime.formatIso(yield* DateTime.now),
         reason: archived.failure.detail,
       });
@@ -517,14 +518,15 @@ export const layer = Layer.effect(
       // Seats elsewhere whose host gave no facts: asked again to archive, it would only wait again.
       const unansweredElsewhere = new Set<string>();
       // Seats elsewhere whose host's answer ended them: no longer followed, and not asked again.
-      const endedElsewhere = new Map<string, string>();
+      const endedElsewhere = new Map<string, { member: HostedMember; reason: string }>();
       // A member the Captain replaced retires with the Crew its worktree was made for.
       for (const member of crewArchiveThreads(instance)) {
         const hosted = hostedMember(instance, member.threadId);
         if (hosted !== undefined) {
           const { delegating, answered, endedBy, ...remote } = yield* hostFacts(instance, hosted);
           if (!answered) unansweredElsewhere.add(member.seatName);
-          if (endedBy !== undefined) endedElsewhere.set(member.seatName, endedBy);
+          if (endedBy !== undefined)
+            endedElsewhere.set(member.seatName, { member: hosted, reason: endedBy });
           if (delegating) delegatingElsewhere.push(member.seatName);
           members.push({
             seatName: member.seatName,
@@ -604,10 +606,8 @@ export const layer = Layer.effect(
         const endedAt = DateTime.formatIso(yield* DateTime.now);
         yield* Effect.forEach(
           endedElsewhere,
-          ([seatName, reason]) =>
-            crews
-              .markHostGone(instance.id, seatName, { goneAt: endedAt, reason })
-              .pipe(Effect.orDie),
+          ([, { member, reason }]) =>
+            crews.markHostGone(instance.id, member, { goneAt: endedAt, reason }).pipe(Effect.orDie),
           { discard: true },
         );
         if (
@@ -707,7 +707,7 @@ export const layer = Layer.effect(
               participantId: member.participantId,
               result: yield* archiveOnHost(
                 instance,
-                hosted,
+                { ...hosted, seatName: member.seatName },
                 input,
                 unansweredElsewhere.has(member.seatName),
               ).pipe(

@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   OrchestratorMcpFailure,
+  OrchestrationV2ThreadShell,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -26,6 +27,8 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { agentThreadShell } from "../test-support/threadShell.ts";
 
 import { makeAgentPersonaLibrary } from "../agents/agentPersonaLibrary.ts";
 import { BUILT_IN_AGENT_PERSONAS, type AgentPersonaDefinition } from "../agents/agentPersonas.ts";
@@ -1548,6 +1551,7 @@ it.effect(
         // An addition reviews the Crew's members, read from their threads.
         const member = ThreadId.make("thread:builder");
         const added = yield* launcher.resolveSeats(captain, [review], "agent", {
+          id: "crew:review",
           members: [
             {
               seatName: "builder",
@@ -3740,6 +3744,7 @@ it.effect("a reviewer added after a builder was replaced avoids both builders' m
         [{ name: "review", agentId: "reviewer", reason: "Reviews", workspace: { type: "shared" } }],
         "agent",
         {
+          id: "crew:replaced",
           members: [
             {
               seatName: "builder",
@@ -3826,7 +3831,19 @@ it.effect("a seat sent from a Captain on another machine is made here by the sam
         threadId: seatThread,
         project: { id: ProjectId.make("project:mac-app"), title: "Mac app" },
       };
-      const launched = yield* launcher.launchHostSeat(input);
+      const preview = yield* launcher.previewHostSeat(input);
+      assert.equal(preview.project, input.project.title);
+      assert.equal(preview.runtime.workspace?.type, "worktree");
+      const stale = yield* launcher
+        .launchHostSeat({
+          ...input,
+          previewToken: preview.token,
+          seat: { ...input.seat, instructions: "Updated" },
+        })
+        .pipe(Effect.flip);
+      assert.include(stale.message, "changed after preview");
+      assert.isNull(yield* crews.readHostSeat(seatThread));
+      const launched = yield* launcher.launchHostSeat({ ...input, previewToken: preview.token });
       assert.equal(launched.outcome.kind, "created");
       assert.equal(launched.agentDisplayName, definition.displayName);
       const created = (yield* Ref.get(commands)).filter(
@@ -3871,6 +3888,23 @@ it.effect("a seat sent from a Captain on another machine is made here by the sam
       // A person's pick runs as configured, but never above the link's own level: a custom seat
       // with no access set would get Full access, and the link here is below it.
       const custom = ThreadId.make("thread:j5:a2a:custom-seat");
+      const supervised = {
+        ...input,
+        captainServer: {
+          ...input.captainServer,
+          access: { runtimeMode: "approval-required" as const },
+        },
+        seat: { ...input.seat, name: "custom", agentId: null, instructions: "Check the changes." },
+        definition: undefined,
+      };
+      assert.equal(
+        (yield* launcher.previewHostSeat({ ...supervised, pick: "person" })).runtime.runtimeMode,
+        "full-access",
+      );
+      assert.equal(
+        (yield* launcher.previewHostSeat({ ...supervised, pick: "agent" })).runtime.runtimeMode,
+        "approval-required",
+      );
       const overLink = yield* launcher
         .launchHostSeat({
           ...input,
@@ -3883,6 +3917,22 @@ it.effect("a seat sent from a Captain on another machine is made here by the sam
         .pipe(Effect.flip);
       assert.include(overLink.message, "broader than the link from the Captain's machine allows");
       assert.isNull(yield* crews.readHostSeat(custom));
+
+      const review = {
+        ...input,
+        definition: { ...definition, independentReviewer: true },
+        seat: { ...input.seat, name: "review" },
+        threadId: ThreadId.make("thread:j5:a2a:remote-review"),
+        reviewAuthorModels: ["gpt-5.6-terra"],
+        reviewAuthorsPartlyUnknown: true,
+      };
+      const shown = yield* launcher.previewHostSeat(review);
+      yield* launcher.launchHostSeat({ ...review, previewToken: shown.token });
+      const reviewBrief = (yield* savedBriefs).find(
+        (row) => row.thread_id === review.threadId,
+      )!.first_turn_text;
+      assert.include(reviewBrief, "known authors ran on gpt-5.6-terra");
+      assert.include(reviewBrief, "not a verified independent review");
 
       // A Captain that can't write: builder's Repository write is past it, so it is recorded here
       // under the id sent, and a grant here lets that seat launch once.
@@ -3977,7 +4027,25 @@ it.effect("a seat sent from a Captain on another machine is made here by the sam
 it.effect("a seat added on another machine is reserved here and made there", () =>
   Effect.gen(function* () {
     const { context, commands, captain } = yield* fixture;
+    const [a, b, c] = ["gpt-5.6-terra", "gpt-5.6-sol", "gpt-5.6-luna"] as const;
+    const entry = (model: string) => ({
+      instanceId: ProviderInstanceId.make("codex"),
+      model,
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+    const reviewer: AgentPersonaDefinition = {
+      ...BUILT_IN_AGENT_PERSONAS.scout,
+      id: "reviewer",
+      independentReviewer: true,
+      modelRoute: [entry(a), entry(b)],
+    };
+    const historyReviewer: AgentPersonaDefinition = {
+      ...reviewer,
+      id: "history-reviewer",
+      modelRoute: [entry(b), entry(c)],
+    };
     const codex = provider("codex", "codex", [
+      { slug: c, options: ["high"] },
       { slug: "gpt-5.6-sol", options: ["high"] },
       { slug: "gpt-5.6-terra", options: ["high"] },
     ]);
@@ -3985,6 +4053,16 @@ it.effect("a seat added on another machine is reserved here and made there", () 
     const calls: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
     const answer = {
       linked: true,
+      preview: Effect.succeed({
+        token: "binding",
+        project: "Mac app",
+        runtime: {
+          seat: "sitter",
+          modelSelection: captain.thread.modelSelection,
+          runtimeMode: "full-access",
+          workspace: { type: "worktree", baseRef: "main", baseCommit: "a".repeat(40) },
+        },
+      }) as Effect.Effect<unknown, OrchestratorMcpFailure>,
       capabilities: ownPeerCapabilities as PeerCapabilities,
       next: Effect.succeed({ kind: "created", agent_display_name: "Builder" }) as Effect.Effect<
         unknown,
@@ -3995,6 +4073,30 @@ it.effect("a seat added on another machine is reserved here and made there", () 
       Layer.mock(PeerMcpClient.PeerMcpClient)({
         call: (input) => {
           calls.push(input);
+          const { action, request } = input.arguments as {
+            action: string;
+            request: { seat: { name: string }; thread_id: string; skip_reviewer: boolean };
+          };
+          if (action === "authors") {
+            if (request.thread_id === "thread:unreachable")
+              return Effect.fail(
+                new OrchestratorMcpFailure({ code: "peer_unreachable", message: "offline" }),
+              );
+            const builder = request.thread_id === "thread:remote-builder";
+            return Effect.succeed({
+              models: builder ? [a, b] : request.skip_reviewer ? [] : [b],
+              partlyUnknown: builder,
+            }) as never;
+          }
+          if (action === "pin") return Effect.succeed({ baseCommit: "b".repeat(40) }) as never;
+          if (action === "roster") return Effect.succeed({ updated: true }) as never;
+          if (action === "preview")
+            return answer.preview.pipe(
+              Effect.map((raw) => {
+                const value = raw as { runtime: Record<string, unknown> };
+                return { ...value, runtime: { ...value.runtime, seat: request.seat.name } };
+              }),
+            ) as never;
           return answer.next as never;
         },
       }),
@@ -4016,7 +4118,13 @@ it.effect("a seat added on another machine is reserved here and made there", () 
     const layer = crewLaunchLayer.pipe(
       Layer.provideMerge(dependencies(commands, [codex])),
       Layer.provideMerge(Layer.succeedContext(context)),
-      Layer.provideMerge(personaLibraryLayer("j5-crew-add-host-", launchablePersonas)),
+      Layer.provideMerge(
+        personaLibraryLayer("j5-crew-add-host-", [
+          ...launchablePersonas,
+          reviewer,
+          historyReviewer,
+        ]),
+      ),
       Layer.provideMerge(linked),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
@@ -4081,9 +4189,11 @@ it.effect("a seat added on another machine is reserved here and made there", () 
           (command) => command.type === "thread.create" && command.threadId === sitter.threadId,
         ),
       );
-      const sent = calls[0]!;
+      assert.equal((calls[0]!.arguments as { action: string }).action, "preview");
+      const sent = calls[1]!;
       assert.equal(sent.tool, "j5_crew_seat");
       const request = (sent.arguments as { readonly request: Record<string, unknown> }).request;
+      assert.equal(request.preview_token, "binding");
       assert.equal(request.thread_id, sitter.threadId);
       assert.equal(request.project_id, "project:mac-app");
       assert.equal(
@@ -4107,8 +4217,185 @@ it.effect("a seat added on another machine is reserved here and made there", () 
       assert.equal(sitter.agentDisplayName, BUILT_IN_AGENT_PERSONAS.builder.displayName);
       assert.equal((yield* findPeerRoute(sql, sitter.participantId))?.environmentId, mac);
 
+      const remote = {
+        name: "second",
+        agentId: "builder",
+        reason: "Runs the build",
+        workspace: { type: "worktree" as const, baseRef: "main" },
+        host: sitter.host!,
+      };
+      const encodeShell = Schema.encodeEffect(
+        Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadShell)),
+      );
+
+      const remoteMember = Effect.fn("test.remoteMember")(function* (
+        seatName: string,
+        model: string,
+      ) {
+        const threadId = ThreadId.make(`thread:${seatName}`);
+        return {
+          ...sitter,
+          seatName,
+          threadId,
+          participantId: participantIdForThread(threadId),
+          hostFollow: {
+            shellJson: yield* encodeShell({
+              ...agentThreadShell(threadId, "completed"),
+              modelSelection: entry(model),
+            }),
+            notStarted: false,
+            readAt: DateTime.formatIso(createdAt),
+            goneAt: null,
+            goneReason: null,
+            toldRunId: null,
+            runOrdinal: 1,
+          },
+        };
+      });
+      const review = {
+        name: "review",
+        agentId: reviewer.id,
+        workspace: { type: "shared" as const },
+        reason: "Reviews",
+      };
+      const previous = yield* remoteMember("previous", b);
+      const existing = {
+        ...instance,
+        members: [previous],
+        replaced: [
+          {
+            ...(yield* remoteMember("original", b)),
+            replacedBySeat: previous.seatName,
+            replacedByParticipantId: previous.participantId,
+            replacedAt: DateTime.formatIso(createdAt),
+          },
+        ],
+      };
+      // Neither current nor replaced reviewers wrote the builder's work.
+      const [defaultReview] = yield* launcher.resolveSeats(
+        captain,
+        [
+          review,
+          {
+            ...review,
+            name: "writer",
+            agentId: null,
+            instructions: "Build",
+            modelSelection: entry(a),
+          },
+        ],
+        "person",
+        existing,
+      );
+      const [namedReview] = yield* launcher.resolveSeats(
+        captain,
+        [{ ...review, reviews: ["previous"] }],
+        "person",
+        existing,
+      );
+      // The builder's shell shows A, its delegate ran B, and a native child hid its model.
+      const written = { ...instance, members: [yield* remoteMember("remote-builder", a)] };
+      const [history] = yield* launcher.resolveSeats(
+        captain,
+        [{ ...review, agentId: historyReviewer.id }],
+        "agent",
+        written,
+      );
+      const [away] = yield* launcher.resolveSeats(
+        captain,
+        [{ ...remote, agentId: historyReviewer.id }],
+        "person",
+        written,
+      );
+      assert.deepStrictEqual(
+        {
+          defaultModel: defaultReview!.modelSelection.model,
+          namedAuthors: namedReview!.assignment?.reviewIndependence?.authorModels,
+          historyModel: history!.modelSelection.model,
+          outcome: history!.assignment?.reviewIndependence?.outcome,
+          sentModels: away!.remote?.request.review_author_models,
+          sentUnknown: away!.remote?.request.review_authors_partly_unknown,
+        },
+        {
+          defaultModel: b,
+          namedAuthors: [b],
+          historyModel: c,
+          outcome: "unknown-authors",
+          sentModels: [a, b],
+          sentUnknown: true,
+        },
+      );
+      const offline = { ...instance, members: [yield* remoteMember("unreachable", b)] };
+      const [chosen] = yield* launcher.resolveSeats(
+        captain,
+        [{ ...review, modelSelection: entry(b) }],
+        "person",
+        offline,
+      );
+      assert.equal(chosen!.modelSelection.model, b);
+      assert.isTrue(chosen!.assignment?.reviewIndependence?.partlyUnknown);
+      const count = calls.length;
+      yield* launcher.resolveSeats(captain, [{ ...review, agentId: "builder" }], "person", offline);
+      assert.lengthOf(calls, count);
+      assert.deepStrictEqual(yield* launcher.pinWorkspaces(captain, [remote]), [
+        { ...remote.workspace, baseCommit: "b".repeat(40) },
+      ]);
+      const mixed = yield* launcher.launch({
+        providerSessionId: "session",
+        requestKey: "mixed",
+        pick: "person",
+        captain,
+        displayName: "Mixed",
+        seats: [
+          { ...remote, name: "initial" },
+          { name: "local", agentId: "critic", workspace: { type: "shared" }, reason: "Reviews" },
+        ],
+        brief: "Review the build.",
+      });
+      assert.deepStrictEqual(
+        mixed.seats.map(({ kind }) => kind),
+        ["created", "created"],
+      );
+      const old = mixed.instance.members.find(({ seatName }) => seatName === "local")!;
+      const replace = (requestKey: string) =>
+        launcher.addSeats({
+          providerSessionId: "session",
+          requestKey,
+          pick: "agent",
+          captain,
+          instance: mixed.instance,
+          seats: [remote],
+          replacement: { seatName: old.seatName },
+        });
+      const created = answer.next;
+      answer.next = Effect.succeed({
+        kind: "not_created",
+        agent_display_name: "Builder",
+        detail: "Branch changed.",
+      });
+      const failed = yield* replace("failed-swap");
+      assert.equal(failed.seats[0]?.kind, "not_created");
+      assert.deepStrictEqual(
+        (yield* crews.read(mixed.instance.id))?.members,
+        mixed.instance.members,
+      );
+      answer.next = created;
+      const swapped = yield* replace("successful-swap");
+      assert.equal(swapped.instance.replaced?.[0]?.threadId, old.threadId);
+      assert.equal(
+        swapped.instance.members.find(({ seatName }) => seatName === "second")?.host?.environmentId,
+        mac,
+      );
+      const lastLaunch = calls.findLast(
+        (call) => (call.arguments as { action: string }).action === "launch",
+      )!;
+      const replacementBrief = (lastLaunch.arguments as { request: { crew: { brief: string } } })
+        .request.crew.brief;
+      assert.include(replacementBrief, old.threadId);
+      assert.include(replacementBrief, "environment:work");
+      const validPreview = answer.preview;
       // Refused there: nothing was made, so the row goes.
-      answer.next = Effect.fail(
+      answer.preview = Effect.fail(
         new OrchestratorMcpFailure({
           code: "orchestration_error",
           message: JSON.stringify({
@@ -4129,7 +4416,7 @@ it.effect("a seat added on another machine is reserved here and made there", () 
       );
 
       // Blocked there under the id sent: noted here to ask about, and its grant goes back there.
-      answer.next = Effect.failSync(
+      answer.preview = Effect.failSync(
         () =>
           new OrchestratorMcpFailure({
             code: "orchestration_error",
@@ -4166,6 +4453,7 @@ it.effect("a seat added on another machine is reserved here and made there", () 
       );
       answer.linked = true;
 
+      answer.preview = validPreview;
       // Unanswered: the seat may exist there, so it stays for its follower to settle.
       answer.next = Effect.fail(
         new OrchestratorMcpFailure({

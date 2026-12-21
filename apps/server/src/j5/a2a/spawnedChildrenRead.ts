@@ -4,7 +4,11 @@ import * as Effect from "effect/Effect";
 import * as J5Contracts from "@t3tools/contracts/j5";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { AgentCrewInstanceService, type AgentCrewInstance } from "./AgentCrewInstanceService.ts";
+import {
+  AgentCrewInstanceService,
+  crewThreads,
+  type AgentCrewInstance,
+} from "./AgentCrewInstanceService.ts";
 import { participantIdForThread } from "./HomeRegistrar.ts";
 import { ParticipantId } from "./contracts.ts";
 
@@ -83,7 +87,8 @@ export const projectSpawnedChildren = (
     const placed = new Set(children.map((child) => child.participantId as string));
     for (const crew of live) {
       if (crew.captainParticipantId !== parentId) continue;
-      for (const member of crew.members) {
+      for (const member of crewThreads(crew)) {
+        if ("replacedAt" in member && member.host === undefined) continue;
         if (placed.has(member.participantId)) continue;
         const recorded = recordedSeats.get(member.participantId);
         if (recorded !== undefined && (recorded.archived || recorded.placementParentId !== null))
@@ -92,6 +97,7 @@ export const projectSpawnedChildren = (
           threadId: member.threadId,
           participantId: member.participantId,
           seat: seats.get(member.participantId) ?? null,
+          ...("replacedAt" in member ? { replaced: replaced.get(member.participantId)! } : {}),
           // A seat on another machine: its state is what its host last showed.
           ...(member.host === undefined
             ? {}

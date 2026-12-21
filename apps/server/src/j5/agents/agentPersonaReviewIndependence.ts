@@ -159,7 +159,7 @@ const reviewIndependenceNote = (
         ? `Review independence: you run on ${model}; the authors of this work are unknown.`
         : `Review independence: you run on ${model}; the ${partlyUnknown ? "known " : ""}authors ran on ${authorModels.join(", ")}.`;
   if (partlyUnknown)
-    return `${head} Some authors are unknown (work done by native subagents or on an Auto model), so this is not a verified independent review.`;
+    return `${head} Some author models are unknown, so this is not a verified independent review.`;
   return outcome === "unknown-authors"
     ? `${head} This is not a verified independent review.`
     : head;

@@ -139,3 +139,8 @@ export function crewApprovalToken(
     )
     .digest("hex");
 }
+
+export const hostSeatToken = (
+  project: { readonly id: string; readonly title: string },
+  resolved: ResolvedCrewLaunchSeat,
+) => NodeCrypto.createHash("sha256").update(JSON.stringify({ project, resolved })).digest("hex");

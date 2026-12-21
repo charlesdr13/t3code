@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -408,6 +409,62 @@ it("keeps a portalled picker inside the modal and saves its chosen model", async
   await click(button("Save changes"));
   await click(approve());
   expect(resolve.mock.calls[0]?.[1][0].modelSelection.model).toBe("other-model");
+});
+
+it("changes machines and repairs a missing inherited model from the host project", async () => {
+  setup();
+  const machine = { environmentId: EnvironmentId.make("env:build"), label: "Build host" };
+  const project = { id: ProjectId.make("project:build"), title: "Build app" };
+  const host = { environmentId: machine.environmentId, projectId: project.id };
+  state.preview.mockImplementation(
+    async (environment: EnvironmentId, request: CrewProposalPreviewRequest) => {
+      if (request.destinations)
+        return {
+          proposalId: proposal.id,
+          seats: [],
+          approvalToken: "",
+          machines: [machine],
+          hostOptions: {
+            projects: [project],
+            selected: {
+              id: project.id,
+              workspace: { currentBranch: "release", worktrees: [] },
+              providers: [codexProvider],
+              models: [{ instanceId: "codex", model: "other-model" }],
+              reasoning: null,
+            },
+          },
+        };
+      if (request.seats?.some((seat) => seat.host && !seat.modelSelection))
+        throw new Error("Choose a model on Build host.");
+      const result = await preview(environment, request);
+      return {
+        ...result,
+        seats: result.seats.map((seat, index) =>
+          request.seats?.[index]?.host
+            ? { ...seat, host: { ...host, machine: machine.label, project: project.title } }
+            : seat,
+        ),
+      };
+    },
+  );
+  await using _screen = await render(card(), { router: false });
+  await click(button("Edit seat builder"));
+  await click(button("Machine"));
+  await click(option("Machine", machine.label));
+  expect(button("Save changes").disabled).toBe(true);
+  await click(button("Project"));
+  await click(option("Project", project.title));
+  await click(button("builder model"));
+  expect(option("builder model", "GPT-6")).toBeUndefined();
+  await click(option("builder model", "Other model"));
+  await click(button("Save changes"));
+  await click(approve());
+  expect(resolve.mock.calls[0]?.[1][0]).toMatchObject({
+    host,
+    workspace: { type: "worktree", baseRef: "release" },
+    modelSelection: { model: "other-model" },
+  });
 });
 
 it("allows workspace repair in the modal when the full-roster preview fails", async () => {

@@ -85,17 +85,18 @@ export interface CrewSeatHost {
 export type NewAgentCrewMember = Omit<AgentCrewMember, "addedVersion">;
 
 /** A member the Captain replaced: off the live roster and now a plain agent. */
-export interface AgentCrewReplacedMember {
-  readonly seatName: string;
-  readonly agentId: string | null;
-  readonly participantId: ParticipantId;
-  readonly threadId: ThreadId;
-  /** Legacy compatibility field; always empty. */
-  readonly playbookStepIds?: ReadonlyArray<string> | undefined;
+export interface AgentCrewReplacedMember extends Omit<AgentCrewMember, "addedVersion" | "reason"> {
   readonly replacedBySeat: string;
   readonly replacedByParticipantId: ParticipantId;
   readonly replacedAt: string;
 }
+
+export type CrewThread = AgentCrewMember | AgentCrewReplacedMember;
+
+export const crewThreads = (instance: AgentCrewInstance): ReadonlyArray<CrewThread> => [
+  ...instance.members,
+  ...(instance.replaced ?? []),
+];
 
 export interface AgentCrewInstance {
   readonly id: string;
@@ -272,9 +273,6 @@ export const replacementProblem = (
       : `Crew ${instance.id} has no seat named ${replacedSeat}.`;
   if (newSeat !== replacedSeat && instance.members.some((member) => member.seatName === newSeat))
     return `The crew already has a seat named ${newSeat}.`;
-  // Its thread is there, so nothing here can stop it, and a replaced member keeps no host.
-  if (member.host !== undefined)
-    return `Seat ${replacedSeat} is on another machine and can't be replaced yet.`;
   return null;
 };
 
@@ -325,6 +323,7 @@ export interface AgentCrewInstanceServiceShape {
   readonly setHostSeatRetired: (
     threadId: ThreadId,
     retiredAt: string | null,
+    replacedBy?: string,
   ) => Effect.Effect<void, SqlError>;
   /** Replaces a seat record's roster with the one its Captain's server sent. */
   readonly updateHostSeatRoster: (
@@ -334,13 +333,13 @@ export interface AgentCrewInstanceServiceShape {
   /** Keeps what a seat's host showed of it, read at `readAt`. */
   readonly recordHostRead: (
     crewInstanceId: string,
-    seatName: string,
+    member: CrewThread,
     read: { readonly shellJson: string; readonly notStarted: boolean; readonly readAt: string },
   ) => Effect.Effect<void, SqlError>;
   /** A seat whose link or thread ended there; its row stays on the roster, marked gone. */
   readonly markHostGone: (
     crewInstanceId: string,
-    seatName: string,
+    member: CrewThread,
     gone: { readonly goneAt: string; readonly reason: string },
   ) => Effect.Effect<void, SqlError>;
   /**
@@ -349,19 +348,19 @@ export interface AgentCrewInstanceServiceShape {
    */
   readonly markHostRunsSeen: (
     crewInstanceId: string,
-    seatName: string,
+    member: CrewThread,
     seen: { readonly ordinal: number; readonly toldRunId: string | null },
   ) => Effect.Effect<void, SqlError>;
   /** Keeps a stop or archive the seat's host didn't answer, replacing one of the same kind. */
   readonly oweHost: (
     crewInstanceId: string,
-    seatName: string,
+    member: CrewThread,
     owed: { readonly stop: CrewSeatOwedStop } | { readonly archive: CrewSeatOwedArchive },
   ) => Effect.Effect<void, SqlError>;
   /** This owed act landed, or can't any more. A newer one of its kind, owed meanwhile, stays. */
   readonly clearHostOwed: (
     crewInstanceId: string,
-    seatName: string,
+    member: CrewThread,
     owed: { readonly stop: CrewSeatOwedStop } | { readonly archive: CrewSeatOwedArchive },
   ) => Effect.Effect<void, SqlError>;
   /** Live Crews, and retired ones with an act still owed to a seat on another machine. */
@@ -430,7 +429,7 @@ interface InstanceRow {
   readonly playbook_definition_path: string | null;
 }
 
-interface ReplacedRow {
+interface ReplacedRow extends HostRow {
   readonly crew_instance_id: string;
   readonly participant_id: string;
   readonly seat_name: string;
@@ -441,7 +440,7 @@ interface ReplacedRow {
   readonly replaced_at: string;
 }
 
-interface MemberRow {
+interface MemberRow extends HostRow {
   readonly crew_instance_id: string;
   readonly not_started: number | null;
   readonly seat_name: string;
@@ -452,29 +451,24 @@ interface MemberRow {
   readonly added_version: number;
   readonly reason: string | null;
   readonly agent_display_name: string | null;
+}
+
+interface HostRow {
   readonly host_environment_id: string | null;
   readonly host_project_id: string | null;
   readonly host_shell_json: string | null;
-  readonly host_not_started: number | null;
+  readonly host_not_started?: number | null;
   readonly host_read_at: string | null;
   readonly host_gone_at: string | null;
   readonly host_gone_reason: string | null;
-  readonly host_told_run_id: string | null;
-  readonly host_run_ordinal: number | null;
+  readonly host_told_run_id?: string | null;
+  readonly host_run_ordinal?: number | null;
   readonly host_owed_stop_json: string | null;
   readonly host_owed_archive_json: string | null;
 }
 
-const memberFromRow = (row: MemberRow): AgentCrewMember => ({
-  ...(row.not_started == null ? {} : { notStarted: row.not_started === 1 }),
-  seatName: row.seat_name,
-  agentId: row.agent_id,
-  participantId: ParticipantId.make(row.participant_id),
-  threadId: ThreadId.make(row.thread_id),
-  addedVersion: row.added_version,
-  reason: row.reason,
-  ...(row.agent_display_name == null ? {} : { agentDisplayName: row.agent_display_name }),
-  ...(row.host_environment_id === null || row.host_project_id === null
+const hostFromRow = (row: HostRow) =>
+  row.host_environment_id === null || row.host_project_id === null
     ? {}
     : {
         host: {
@@ -490,8 +484,8 @@ const memberFromRow = (row: MemberRow): AgentCrewMember => ({
                 readAt: row.host_read_at,
                 goneAt: row.host_gone_at,
                 goneReason: row.host_gone_reason,
-                toldRunId: row.host_told_run_id,
-                runOrdinal: row.host_run_ordinal,
+                toldRunId: row.host_told_run_id ?? null,
+                runOrdinal: row.host_run_ordinal ?? null,
               },
             }),
         ...(row.host_owed_stop_json === null && row.host_owed_archive_json === null
@@ -506,7 +500,18 @@ const memberFromRow = (row: MemberRow): AgentCrewMember => ({
                   : { archive: decodeOwedArchive(row.host_owed_archive_json) }),
               },
             }),
-      }),
+      };
+
+const memberFromRow = (row: MemberRow): AgentCrewMember => ({
+  ...(row.not_started == null ? {} : { notStarted: row.not_started === 1 }),
+  seatName: row.seat_name,
+  agentId: row.agent_id,
+  participantId: ParticipantId.make(row.participant_id),
+  threadId: ThreadId.make(row.thread_id),
+  addedVersion: row.added_version,
+  reason: row.reason,
+  ...(row.agent_display_name == null ? {} : { agentDisplayName: row.agent_display_name }),
+  ...hostFromRow(row),
 });
 
 const replacedFromRow = (row: ReplacedRow): AgentCrewReplacedMember => ({
@@ -517,6 +522,7 @@ const replacedFromRow = (row: ReplacedRow): AgentCrewReplacedMember => ({
   replacedBySeat: row.replaced_by_seat,
   replacedByParticipantId: ParticipantId.make(row.replaced_by_participant_id),
   replacedAt: row.replaced_at,
+  ...hostFromRow(row),
 });
 
 const instanceFromRows = (
@@ -567,8 +573,7 @@ export const layer: Layer.Layer<AgentCrewInstanceService, never, SqlClient.SqlCl
           WHERE crew_instance_id IN ${sql.in(rows.map(({ id }) => id))}
         `;
         const replaced = yield* sql<ReplacedRow>`
-          SELECT crew_instance_id, participant_id, seat_name, agent_id, thread_id,
-            replaced_by_seat, replaced_by_participant_id, replaced_at
+          SELECT *
           FROM j5_agent_crew_replaced_member
           WHERE crew_instance_id IN ${sql.in(rows.map(({ id }) => id))}
         `;
@@ -721,11 +726,17 @@ export const layer: Layer.Layer<AgentCrewInstanceService, never, SqlClient.SqlCl
             yield* sql`
               INSERT INTO j5_agent_crew_replaced_member (
                 crew_instance_id, participant_id, seat_name, agent_id, thread_id, added_version,
-                reason, replaced_by_seat, replaced_by_participant_id, replaced_at
+                reason, replaced_by_seat, replaced_by_participant_id, replaced_at,
+                host_environment_id, host_project_id, host_shell_json, host_read_at,
+                host_gone_at, host_gone_reason, host_owed_archive_json
               ) VALUES (
                 ${id}, ${old.participantId}, ${old.seatName}, ${old.agentId}, ${old.threadId},
                 ${old.addedVersion}, ${old.reason},
-                ${incoming.seatName}, ${incoming.participantId}, ${input.replacedAt}
+                ${incoming.seatName}, ${incoming.participantId}, ${input.replacedAt},
+                ${old.host?.environmentId ?? null}, ${old.host?.projectId ?? null},
+                ${old.hostFollow?.shellJson ?? null}, ${old.hostFollow?.readAt ?? null},
+                ${old.hostFollow?.goneAt ?? null}, ${old.hostFollow?.goneReason ?? null},
+                ${old.hostOwed?.archive === undefined ? null : encodeOwedArchive(old.hostOwed.archive)}
               )
             `;
             yield* insertMembers(id, [incoming], version, Number(ordinal?.ordinal ?? 0));
@@ -795,8 +806,9 @@ export const layer: Layer.Layer<AgentCrewInstanceService, never, SqlClient.SqlCl
       });
 
       const setHostSeatRetired = Effect.fn("j5.a2a.agentCrewInstances.setHostSeatRetired")(
-        function* (threadId: ThreadId, retiredAt: string | null) {
-          yield* sql`UPDATE j5_crew_host_seat SET retired_at = ${retiredAt} WHERE thread_id = ${threadId}`;
+        function* (threadId: ThreadId, retiredAt: string | null, replacedBy?: string) {
+          yield* sql`UPDATE j5_crew_host_seat SET retired_at = ${retiredAt}, replaced_by_seat = ${replacedBy ?? null}
+            WHERE thread_id = ${threadId} AND replaced_by_seat IS NULL`;
         },
       );
 
@@ -809,81 +821,84 @@ export const layer: Layer.Layer<AgentCrewInstanceService, never, SqlClient.SqlCl
         },
       );
 
+      const memberTable = (member: CrewThread) =>
+        sql("replacedAt" in member ? "j5_agent_crew_replaced_member" : "j5_agent_crew_member");
+
       const recordHostRead = Effect.fn("j5.a2a.agentCrewInstances.recordHostRead")(function* (
         crewInstanceId: string,
-        seatName: string,
+        member: CrewThread,
         read: { readonly shellJson: string; readonly notStarted: boolean; readonly readAt: string },
       ) {
         yield* sql`
           UPDATE j5_agent_crew_member
           SET host_shell_json = ${read.shellJson}, host_not_started = ${read.notStarted ? 1 : 0},
             host_read_at = ${read.readAt}
-          WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+          WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
             AND host_environment_id IS NOT NULL
         `;
       });
 
       const markHostGone = Effect.fn("j5.a2a.agentCrewInstances.markHostGone")(function* (
         crewInstanceId: string,
-        seatName: string,
+        member: CrewThread,
         gone: { readonly goneAt: string; readonly reason: string },
       ) {
         yield* sql`
-          UPDATE j5_agent_crew_member
+          UPDATE ${memberTable(member)}
           SET host_gone_at = ${gone.goneAt}, host_gone_reason = ${gone.reason}
-          WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+          WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
             AND host_environment_id IS NOT NULL AND host_gone_at IS NULL
         `;
       });
 
       const markHostRunsSeen = Effect.fn("j5.a2a.agentCrewInstances.markHostRunsSeen")(function* (
         crewInstanceId: string,
-        seatName: string,
+        member: CrewThread,
         seen: { readonly ordinal: number; readonly toldRunId: string | null },
       ) {
         yield* sql`
           UPDATE j5_agent_crew_member
           SET host_run_ordinal = ${seen.ordinal},
             host_told_run_id = COALESCE(${seen.toldRunId}, host_told_run_id)
-          WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+          WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
             AND host_environment_id IS NOT NULL
         `;
       });
 
       const oweHost = Effect.fn("j5.a2a.agentCrewInstances.oweHost")(function* (
         crewInstanceId: string,
-        seatName: string,
+        member: CrewThread,
         owed: { readonly stop: CrewSeatOwedStop } | { readonly archive: CrewSeatOwedArchive },
       ) {
         if ("stop" in owed)
           yield* sql`
-            UPDATE j5_agent_crew_member SET host_owed_stop_json = ${encodeOwedStop(owed.stop)}
-            WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+            UPDATE ${memberTable(member)} SET host_owed_stop_json = ${encodeOwedStop(owed.stop)}
+            WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
               AND host_environment_id IS NOT NULL
           `;
         else
           yield* sql`
-            UPDATE j5_agent_crew_member SET host_owed_archive_json = ${encodeOwedArchive(owed.archive)}
-            WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+            UPDATE ${memberTable(member)} SET host_owed_archive_json = ${encodeOwedArchive(owed.archive)}
+            WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
               AND host_environment_id IS NOT NULL
           `;
       });
 
       const clearHostOwed = Effect.fn("j5.a2a.agentCrewInstances.clearHostOwed")(function* (
         crewInstanceId: string,
-        seatName: string,
+        member: CrewThread,
         owed: { readonly stop: CrewSeatOwedStop } | { readonly archive: CrewSeatOwedArchive },
       ) {
         if ("stop" in owed)
           yield* sql`
-            UPDATE j5_agent_crew_member SET host_owed_stop_json = NULL
-            WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+            UPDATE ${memberTable(member)} SET host_owed_stop_json = NULL
+            WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
               AND host_owed_stop_json = ${encodeOwedStop(owed.stop)}
           `;
         else
           yield* sql`
-            UPDATE j5_agent_crew_member SET host_owed_archive_json = NULL
-            WHERE crew_instance_id = ${crewInstanceId} AND seat_name = ${seatName}
+            UPDATE ${memberTable(member)} SET host_owed_archive_json = NULL
+            WHERE crew_instance_id = ${crewInstanceId} AND thread_id = ${member.threadId}
               AND host_owed_archive_json = ${encodeOwedArchive(owed.archive)}
           `;
       });
@@ -892,7 +907,9 @@ export const layer: Layer.Layer<AgentCrewInstanceService, never, SqlClient.SqlCl
         const rows = yield* sql<InstanceRow>`
           SELECT * FROM j5_agent_crew_instance
           WHERE archived_at IS NULL OR id IN (
-            SELECT crew_instance_id FROM j5_agent_crew_member
+            SELECT crew_instance_id FROM j5_agent_crew_replaced_member
+            WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL
+            UNION ALL SELECT crew_instance_id FROM j5_agent_crew_member
             WHERE host_owed_stop_json IS NOT NULL OR host_owed_archive_json IS NOT NULL
           )
           ORDER BY created_at, id
@@ -1064,20 +1081,23 @@ export const layerNotifying = Layer.effect(
           .addMembers(id, members, options)
           .pipe(Effect.tap((outcome) => (outcome.status === "added" ? changed : Effect.void)));
       }),
+      setHostSeatRetired: Effect.fn("AgentCrewInstanceService.setHostSeatRetired")(function (
+        ...args
+      ) {
+        return store.setHostSeatRetired(...args).pipe(Effect.tap(() => changed));
+      }),
       // What a seat's host shows is part of its Crew's state, so clients re-read it.
       recordHostRead: Effect.fn("AgentCrewInstanceService.recordHostRead")(
-        function (id, seatName, read) {
-          return store.recordHostRead(id, seatName, read).pipe(Effect.tap(() => changed));
+        function (id, member, read) {
+          return store.recordHostRead(id, member, read).pipe(Effect.tap(() => changed));
         },
       ),
-      markHostGone: Effect.fn("AgentCrewInstanceService.markHostGone")(
-        function (id, seatName, gone) {
-          return store.markHostGone(id, seatName, gone).pipe(Effect.tap(() => changed));
-        },
-      ),
+      markHostGone: Effect.fn("AgentCrewInstanceService.markHostGone")(function (id, member, gone) {
+        return store.markHostGone(id, member, gone).pipe(Effect.tap(() => changed));
+      }),
       // A newly owed act may be on a retired Crew, which the follower then takes up again.
-      oweHost: Effect.fn("AgentCrewInstanceService.oweHost")(function (id, seatName, owed) {
-        return store.oweHost(id, seatName, owed).pipe(Effect.tap(() => changed));
+      oweHost: Effect.fn("AgentCrewInstanceService.oweHost")(function (id, member, owed) {
+        return store.oweHost(id, member, owed).pipe(Effect.tap(() => changed));
       }),
       removeMembers: Effect.fn("AgentCrewInstanceService.removeMembers")(function (id, seatNames) {
         return store

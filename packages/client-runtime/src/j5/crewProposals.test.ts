@@ -1,3 +1,4 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { CrewProposal, CrewProposalSeat } from "@t3tools/contracts/j5";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -155,6 +156,28 @@ describe("crew preview binding", () => {
     expect(
       crewPreviewIsComplete(preview(["critic", "builder"]), "proposal:1", [critic, builder]),
     ).toBe(true);
+    const host = {
+      environmentId: EnvironmentId.make("env:build"),
+      projectId: ProjectId.make("project:app"),
+    };
+    const remote = { ...critic, host };
+    expect(crewPreviewIsComplete(preview(["critic"]), "proposal:1", [remote])).toBe(false);
+    const resolved = {
+      ...preview(["critic"]),
+      seats: [
+        {
+          seat: "critic",
+          workspace: { type: "worktree", baseRef: "main" },
+          host: { ...host, machine: "Builder", project: "App" },
+        } as never,
+      ],
+    };
+    expect(crewPreviewIsComplete(resolved, "proposal:1", [remote])).toBe(true);
+    expect(
+      crewPreviewIsComplete(resolved, "proposal:1", [
+        { ...remote, host: { ...host, projectId: ProjectId.make("project:other") } },
+      ]),
+    ).toBe(false);
     // After the person removes builder, the earlier two-seat preview must not approve one seat.
     expect(crewPreviewIsComplete(preview(["critic", "builder"]), "proposal:1", [critic])).toBe(
       false,

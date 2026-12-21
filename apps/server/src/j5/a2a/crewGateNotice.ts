@@ -69,6 +69,8 @@ export const crewRosterChanges = (
           : modelSelectionsEqual(previous.modelSelection, seat.modelSelection);
       return (
         previous.agentId !== seat.agentId ||
+        previous.host?.environmentId !== seat.host?.environmentId ||
+        previous.host?.projectId !== seat.host?.projectId ||
         !sameSelection ||
         previous.runtimeMode !== seat.runtimeMode
       );

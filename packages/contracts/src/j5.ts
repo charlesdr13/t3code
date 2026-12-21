@@ -21,6 +21,9 @@ export * from "./j5/sharing.ts";
 import { FleetAgentFacts, FleetDeliveryProblem } from "./j5/fleet.ts";
 import { SuspendedPeople } from "./j5/identity.ts";
 
+import { ServerProvider } from "./server.ts";
+import { CrewMemberModels } from "./j5/crewMemberModels.ts";
+import { CrewMemberReasoning } from "./j5/crewMemberReasoning.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2ThreadShell } from "./orchestrationV2.ts";
 import {
@@ -31,7 +34,7 @@ import {
   RuntimeMode,
 } from "./providerPolicy.ts";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "./baseSchemas.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { J5ActionError } from "./j5/actionError.ts";
 import { J5AccessRpcGroup } from "./j5/access.ts";
@@ -224,6 +227,7 @@ export type CrewWorkspaceOptions = typeof CrewWorkspaceOptions.Type;
  * defaults or, for a custom seat, inherit the Captain.
  */
 export const CrewProposalSeat = Schema.Struct({
+  host: Schema.optionalKey(Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId })),
   seat: Schema.String,
   agentId: Schema.NullOr(Schema.String),
   reason: Schema.String,
@@ -296,6 +300,14 @@ export type ScopedCrewProposal = CrewProposal & { readonly environmentId: Enviro
 export const CrewProposalsResponse = Schema.Struct({ proposals: Schema.Array(CrewProposal) });
 /** Server-resolved runtime, displayed verbatim before a human approves this exact roster. */
 export const CrewProposalSeatRuntime = Schema.Struct({
+  host: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      projectId: ProjectId,
+      machine: Schema.String,
+      project: Schema.String,
+    }),
+  ),
   seat: Schema.String,
   provider: Schema.String,
   harness: Schema.String,
@@ -312,7 +324,28 @@ export const CrewProposalSeatRuntime = Schema.Struct({
   personaSwaps: Schema.optionalKey(Schema.Array(CrewPersonaSwap)),
 });
 export type CrewProposalSeatRuntime = typeof CrewProposalSeatRuntime.Type;
+export const CrewSeatHostOptions = Schema.Struct({
+  projects: Schema.Array(Schema.Struct({ id: ProjectId, title: Schema.String })),
+  selected: Schema.optionalKey(
+    Schema.Struct({
+      id: ProjectId,
+      workspace: CrewWorkspaceOptions,
+      providers: Schema.Array(Schema.suspend((): typeof ServerProvider => ServerProvider)),
+      models: CrewMemberModels,
+      reasoning: CrewMemberReasoning,
+    }),
+  ),
+});
+export type CrewSeatHostOptions = typeof CrewSeatHostOptions.Type;
+
 export const CrewProposalPreviewRequest = Schema.Struct({
+  /** The editor asks for destinations independently of whether the current seat can launch. */
+  destinations: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: Schema.optionalKey(EnvironmentId),
+      projectId: Schema.optionalKey(ProjectId),
+    }),
+  ),
   proposalId: Schema.String,
   seats: Schema.optional(
     Schema.Array(CrewProposalSeatRequest).check(Schema.isMaxLength(CREW_SEAT_CAP)),
@@ -320,6 +353,10 @@ export const CrewProposalPreviewRequest = Schema.Struct({
 });
 export type CrewProposalPreviewRequest = typeof CrewProposalPreviewRequest.Type;
 export const CrewProposalPreviewResponse = Schema.Struct({
+  machines: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ environmentId: EnvironmentId, label: Schema.String })),
+  ),
+  hostOptions: Schema.optionalKey(CrewSeatHostOptions),
   proposalId: Schema.String,
   approvalToken: Schema.String,
   seats: Schema.Array(CrewProposalSeatRuntime),

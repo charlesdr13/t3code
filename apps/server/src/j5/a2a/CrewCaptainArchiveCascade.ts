@@ -14,7 +14,8 @@ import {
   AgentCrewInstanceService,
   crewArchiveThreads,
   type AgentCrewInstance,
-  type AgentCrewMember,
+  type CrewThread,
+  crewThreads,
   type CrewSeatHost,
 } from "./AgentCrewInstanceService.ts";
 import { ArchiveCrewService } from "./ArchiveCrewService.ts";
@@ -76,7 +77,7 @@ export const layer = Layer.effect(
      */
     const onHost = (
       instance: AgentCrewInstance,
-      member: AgentCrewMember & { readonly host: CrewSeatHost },
+      member: CrewThread & { readonly host: CrewSeatHost },
       action: "settle" | "restore",
       request: object,
     ) =>
@@ -233,13 +234,13 @@ export const layer = Layer.effect(
               "captain-unarchive",
               occurrence,
             );
-            const seat = current.members.find(
+            const seat = crewThreads(current).find(
               (candidate) => candidate.threadId === member.threadId,
             );
             if (seat?.host !== undefined) {
               // The Crew is back, so an archive still owed to the seat is no longer its to land.
               if (seat.hostOwed?.archive !== undefined)
-                yield* crews.clearHostOwed(instance.id, seat.seatName, {
+                yield* crews.clearHostOwed(instance.id, seat, {
                   archive: seat.hostOwed.archive,
                 });
               yield* onHost(instance, { ...seat, host: seat.host }, "restore", {

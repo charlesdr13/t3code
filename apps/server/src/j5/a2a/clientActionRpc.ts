@@ -156,7 +156,9 @@ export const makeClientActionRpcHandlers = Effect.fn("j5.makeClientActionRpcHand
     );
   return {
     [METHODS.previewCrewProposal]: (input: CrewProposalPreviewRequest) =>
-      readsCaptainOf({ kind: "proposal", proposalId: input.proposalId }).pipe(
+      (input.destinations !== undefined || input.seats?.some((seat) => seat.host !== undefined)
+        ? forCaptainOf
+        : readsCaptainOf)({ kind: "proposal", proposalId: input.proposalId }).pipe(
         Effect.andThen(actions.previewCrewProposal(input).pipe(Effect.catch(proposalFailure))),
       ),
     [METHODS.resolveCrewProposal]: (input: CrewProposalResolveRequest) =>

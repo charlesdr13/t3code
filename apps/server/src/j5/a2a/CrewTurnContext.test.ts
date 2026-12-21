@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   MessageId,
   ProviderDriverKind,
   ProviderThreadId,
@@ -192,6 +193,76 @@ it.effect(
       assert.strictEqual(texts[1], "Build the fix.");
       assert.include(texts[2], "<spawner_brief>\nShared goal\n</spawner_brief>");
       assert.strictEqual(texts[3], "Build the fix.");
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a hosted seat hears only net changes on its next accepted delivery", () =>
+  Effect.gen(function* () {
+    yield* recordSeat;
+    const crews = yield* Crews.AgentCrewInstanceService;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM j5_agent_crew_member`;
+    yield* sql`DELETE FROM j5_agent_crew_instance`;
+    const captainThreadId = ThreadId.make("thread:far-captain");
+    const member = (seat: string) => ({
+      seat,
+      participantId: participantIdForThread(ThreadId.make(`thread:crew-${seat}`)),
+      agentDisplayName: "custom",
+      reason: null,
+    });
+    yield* crews.recordHostSeat({
+      threadId: seatThread,
+      participantId: participantIdForThread(seatThread),
+      crewInstanceId: "crew:start",
+      crewDisplayName: "Start crew",
+      seatName: "builder",
+      captainEnvironmentId: EnvironmentId.make("environment:far"),
+      captainThreadId,
+      captainParticipantId: participantIdForThread(captainThreadId),
+      roster: [member("builder"), member("critic")],
+      createdAt: "2026-10-27T12:00:00.000Z",
+    });
+    const fake = fakeSession();
+    const seat = (yield* CrewTurnContext.CrewTurnContext).starting(fake.session);
+    yield* seat.startTurn(turn({ text: "Start." }));
+    yield* crews.updateHostSeatRoster(seatThread, [member("builder"), member("temporary")]);
+    yield* crews.updateHostSeatRoster(seatThread, [member("builder"), member("reviewer")]);
+    assert.lengthOf(fake.sent, 1);
+    fake.refuseNext();
+    yield* seat.startTurn(turn({ text: "Continue." })).pipe(Effect.flip);
+    yield* seat.startTurn(turn({ text: "Continue." }));
+    const changed = fake.sent[1]!.message.text;
+    assert.include(changed, "left: critic:");
+    assert.include(changed, "joined: reviewer:");
+    assert.notInclude(changed, "temporary");
+    yield* seat.startTurn(turn({ text: "Finish." }));
+    assert.equal(fake.sent[2]!.message.text, "Finish.");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a member replaced before its first turn receives ordinary prompts without a Crew introduction",
+  () =>
+    Effect.gen(function* () {
+      yield* recordSeat;
+      const crews = yield* Crews.AgentCrewInstanceService;
+      const threadId = ThreadId.make("thread:successor");
+      yield* crews.replaceMember("crew:start", {
+        seatName: "builder",
+        participantId: participantIdForThread(seatThread),
+        replacedAt: "2026-10-27T13:00:00.000Z",
+        member: {
+          seatName: "builder",
+          participantId: participantIdForThread(threadId),
+          threadId,
+          agentId: null,
+          reason: "Continue",
+        },
+      });
+      const fake = fakeSession();
+      const seat = (yield* CrewTurnContext.CrewTurnContext).starting(fake.session);
+      yield* seat.startTurn(turn({ text: "A new task." }));
+      assert.equal(fake.sent[0]!.message.text, "A new task.");
     }).pipe(Effect.provide(layer)),
 );
 

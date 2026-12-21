@@ -186,6 +186,9 @@ it.effect("keeps a seat on another machine as a pointer, and holds a seat here t
     ];
     yield* service.updateHostSeatRoster(seat.threadId, roster);
     assert.deepStrictEqual((yield* service.readHostSeat(seat.threadId))?.roster, roster);
+    yield* service.setHostSeatRetired(seat.threadId, createdAt, "critic");
+    yield* service.setHostSeatRetired(seat.threadId, null);
+    assert.isNull(yield* service.findMembership(seat.participantId));
   }).pipe(Effect.provide(testLayer)),
 );
 

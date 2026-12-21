@@ -29,6 +29,7 @@ export interface CrewSeatDraft {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly workspace?: CrewSeatWorkspace;
+  readonly host?: CrewProposalSeat["host"];
 }
 
 export const CREW_ACCESS_OPTIONS = [
@@ -63,6 +64,7 @@ export const crewSeatDraft = (seat: CrewProposalSeat): CrewSeatDraft => ({
     : { personaInstructions: seat.personaInstructions }),
   ...(seat.modelSelection === undefined ? {} : { modelSelection: seat.modelSelection }),
   ...(seat.runtimeMode === undefined ? {} : { runtimeMode: seat.runtimeMode }),
+  ...(seat.host ? { host: seat.host } : {}),
   ...(seat.workspace === undefined ? {} : { workspace: seat.workspace }),
 });
 
@@ -89,6 +91,7 @@ export const chooseCrewSeatPersona = (draft: CrewSeatDraft, agentId: string): Cr
   seat: draft.seat,
   instructions: draft.instructions,
   agentId,
+  ...(draft.host ? { host: draft.host } : {}),
   ...(draft.workspace === undefined ? {} : { workspace: draft.workspace }),
 });
 
@@ -211,6 +214,7 @@ export const applyCrewSeatDraft = (
   ...(draft.personaInstructions ? { personaInstructions: draft.personaInstructions } : {}),
   ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
   ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
+  ...(draft.host ? { host: draft.host } : {}),
   ...(draft.workspace ? { workspace: draft.workspace } : {}),
   ...(seat.reviews === undefined ? {} : { reviews: seat.reviews }),
 });

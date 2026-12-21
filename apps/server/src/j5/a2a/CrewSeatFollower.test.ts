@@ -156,7 +156,7 @@ it.effect(
         // Likewise what it is owed: kept until its launch lands there, then sent.
         answer.act = notFound;
         const waiting = { stop: { commandId: "stop:waiting", byAgent: true } };
-        yield* crews.oweHost(crew.id, "sitter", waiting);
+        yield* crews.oweHost(crew.id, crew.members[0]!, waiting);
         const unmade = yield* member();
         yield* Effect.flip(follower.payOwed(unmade.instance, unmade.member));
         assert.deepStrictEqual((yield* member()).member.hostOwed, waiting);
@@ -173,14 +173,14 @@ it.effect(
             threadId: ThreadId.make("thread:runner"),
           })),
         });
-        yield* crews.oweHost(revoked.id, "sitter", waiting);
+        yield* crews.oweHost(revoked.id, revoked.members[0]!, waiting);
         const ending = (yield* crews.read(revoked.id))!;
         const ended = ending.members[0]!;
         yield* follower.payOwed(ending, { ...ended, host: ended.host! });
         const after = (yield* crews.read(revoked.id))!.members[0]!;
         assert.isUndefined(after.hostOwed);
         assert.include(after.hostFollow!.goneReason!, "Link revoked.");
-        yield* crews.clearHostOwed(crew.id, "sitter", waiting);
+        yield* crews.clearHostOwed(crew.id, crew.members[0]!, waiting);
         assert.isUndefined((yield* member()).member.hostOwed);
         answer.act = Effect.succeed({ result: "archived" });
 
@@ -247,10 +247,10 @@ it.effect(
 
         // A stop and an archive its host didn't answer: sent until each lands, the archive
         // stopping the seat first.
-        yield* crews.oweHost(crew.id, "sitter", {
+        yield* crews.oweHost(crew.id, crew.members[0]!, {
           stop: { commandId: "stop:sitter", byAgent: false },
         });
-        yield* crews.oweHost(crew.id, "sitter", {
+        yield* crews.oweHost(crew.id, crew.members[0]!, {
           archive: {
             requestKey: "archive:far",
             archivedAt: "2026-11-29T13:00:00.000Z",
@@ -276,12 +276,12 @@ it.effect(
         assert.isTrue((calls[1]!.request as { readonly stop_first: boolean }).stop_first);
 
         // A stop owed while an older one is on its way: the older landing doesn't settle it.
-        yield* crews.oweHost(crew.id, "sitter", {
+        yield* crews.oweHost(crew.id, crew.members[0]!, {
           stop: { commandId: "stop:older", byAgent: false },
         });
         const paying = yield* member();
         answer.act = crews
-          .oweHost(crew.id, "sitter", { stop: { commandId: "stop:newer", byAgent: true } })
+          .oweHost(crew.id, crew.members[0]!, { stop: { commandId: "stop:newer", byAgent: true } })
           .pipe(Effect.orDie, Effect.as({ result: "already_idle" }));
         yield* follower.payOwed(paying.instance, paying.member);
         assert.equal((yield* member()).member.hostOwed?.stop?.commandId, "stop:newer");
@@ -290,6 +290,39 @@ it.effect(
         yield* follower.payOwed(newer.instance, newer.member);
         assert.isUndefined((yield* member()).member.hostOwed);
 
+        const swap = yield* crews.record({
+          ...recorded,
+          id: "crew:swap",
+          members: [
+            {
+              ...recorded.members[0]!,
+              participantId: ParticipantId.make("agent:former"),
+              threadId: ThreadId.make("thread:former"),
+            },
+          ],
+        });
+        const old = swap.members[0]!;
+        yield* crews.replaceMember(swap.id, {
+          seatName: old.seatName,
+          participantId: old.participantId,
+          replacedAt: DateTime.formatIso(NOW),
+          member: {
+            ...old,
+            participantId: ParticipantId.make("agent:successor"),
+            threadId: ThreadId.make("thread:successor"),
+          },
+        });
+        const former = (yield* crews.read(swap.id))!.replaced![0]!;
+        yield* crews.oweHost(swap.id, former, waiting);
+        const swapped = (yield* crews.read(swap.id))!;
+        const owingFormer = swapped.replaced![0]!;
+        yield* follower.payOwed(swapped, { ...owingFormer, host: owingFormer.host! });
+        assert.include(calls.at(-1)!.request as object, {
+          thread_id: old.threadId,
+          replaced_by: old.seatName,
+        });
+        assert.isUndefined((yield* crews.read(swap.id))!.replaced![0]!.hostOwed);
+
         // An archive its Crew's restore dropped after this look read it is not sent.
         const archive = {
           requestKey: "archive:dropped",
@@ -297,9 +330,9 @@ it.effect(
           interruptCommandId: "interrupt:dropped",
           archiveCommandId: "archive:dropped",
         };
-        yield* crews.oweHost(crew.id, "sitter", { archive });
+        yield* crews.oweHost(crew.id, crew.members[0]!, { archive });
         const beforeRestore = yield* member();
-        yield* crews.clearHostOwed(crew.id, "sitter", { archive });
+        yield* crews.clearHostOwed(crew.id, crew.members[0]!, { archive });
         calls.length = 0;
         yield* follower.payOwed(beforeRestore.instance, beforeRestore.member);
         assert.deepStrictEqual(calls, []);
@@ -322,7 +355,7 @@ it.effect(
               threadId: ThreadId.make(`thread:${id}`),
             })),
           });
-          if (owes) yield* crews.oweHost(removed.id, "sitter", waiting);
+          if (owes) yield* crews.oweHost(removed.id, removed.members[0]!, waiting);
           const read = crews.read(removed.id).pipe(
             Effect.map((instance) => {
               const found = instance!.members[0]!;
@@ -445,14 +478,14 @@ it.effect("follows a seat again when its Crew came back as its follower was endi
         ],
       });
       yield* crews.markArchived(crew.id, archive.archivedAt, { withCaptain: true });
-      yield* crews.oweHost(crew.id, "sitter", { archive });
+      yield* crews.oweHost(crew.id, crew.members[0]!, { archive });
       yield* CrewSeatFollower;
       yield* Queue.offer(revisions, 1);
       yield* Deferred.await(paying);
       yield* Queue.take(scanned);
 
       // The restore: the debt dropped, the Crew live, its change scanned while it is still followed.
-      yield* crews.clearHostOwed(crew.id, "sitter", { archive });
+      yield* crews.clearHostOwed(crew.id, crew.members[0]!, { archive });
       assert.isTrue(yield* crews.restoreWithCaptain(crew.id));
       yield* Queue.offer(revisions, 2);
       yield* Queue.take(scanned);

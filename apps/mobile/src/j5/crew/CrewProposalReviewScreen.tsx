@@ -112,6 +112,17 @@ function SeatRow(props: {
             : gt("Runtime unavailable", { $context: "a Crew seat's model and settings" })}
       </Text>
       <Text className="text-sm text-foreground-muted">{seat.reason}</Text>
+      {seat.host ? (
+        <Text className="text-sm text-foreground-muted">
+          {runtime?.host
+            ? [
+                runtime.host.machine,
+                runtime.host.project,
+                ...new Set([runtime.provider, runtime.harness]),
+              ].join(" · ")
+            : [seat.host.environmentId, seat.host.projectId].join(" · ")}
+        </Text>
+      ) : null}
       {runtime?.workspace && runtime.workspace.type !== "shared" ? (
         <Text className="text-sm text-foreground-muted">
           {describeCrewSeatWorkspace(runtime.workspace, resolve)}

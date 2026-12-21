@@ -38,9 +38,11 @@ function MemberProvider(props: {
   runtime?: CrewProposalSeatRuntime | undefined;
 }) {
   const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
-  const entry = deriveProviderInstanceEntries(providers).find(
-    (provider) => provider.instanceId === props.runtime?.modelSelection.instanceId,
-  );
+  const entry = props.runtime?.host
+    ? undefined
+    : deriveProviderInstanceEntries(providers).find(
+        (provider) => provider.instanceId === props.runtime?.modelSelection.instanceId,
+      );
   return entry ? (
     <Tooltip>
       <TooltipTrigger
@@ -124,6 +126,17 @@ export function CrewProposalMemberRow(props: {
         <p className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground">
           {row.original?.reason ?? gt("Added by the user")}
         </p>
+        {row.value.host ? (
+          <p className="mt-1 break-words text-xs text-muted-foreground">
+            {runtime?.host
+              ? [
+                  runtime.host.machine,
+                  runtime.host.project,
+                  ...new Set([runtime.provider, runtime.harness]),
+                ].join(" · ")
+              : [row.value.host.environmentId, row.value.host.projectId].join(" · ")}
+          </p>
+        ) : null}
         {runtime?.workspace && runtime.workspace.type !== "shared" ? (
           <MemberWorkspace workspace={runtime.workspace} />
         ) : null}

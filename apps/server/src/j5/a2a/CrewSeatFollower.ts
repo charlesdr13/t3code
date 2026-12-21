@@ -18,7 +18,8 @@ import { forkParked } from "../../serverActivation.ts";
 import {
   AgentCrewInstanceService,
   type AgentCrewInstance,
-  type AgentCrewMember,
+  type CrewThread,
+  crewThreads,
   type CrewSeatHost,
   type CrewSeatOwedArchive,
   type CrewSeatOwedStop,
@@ -57,7 +58,7 @@ const encodeShell = Schema.encodeSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadShell)),
 );
 
-type HostedMember = AgentCrewMember & { readonly host: CrewSeatHost };
+type HostedMember = CrewThread & { readonly host: CrewSeatHost };
 
 /** Where a follow stands: the seat state last shown, and whether its roster is owed. */
 interface FollowCursor {
@@ -110,7 +111,7 @@ const make = Effect.gen(function* () {
   const markGone = (instance: AgentCrewInstance, member: HostedMember) =>
     Effect.fnUntraced(function* (error: CrewSeatPeerError) {
       yield* crews
-        .markHostGone(instance.id, member.seatName, {
+        .markHostGone(instance.id, member, {
           goneAt: DateTime.formatIso(yield* DateTime.now),
           reason: error.detail,
         })
@@ -141,7 +142,7 @@ const make = Effect.gen(function* () {
       act: { readonly stop: CrewSeatOwedStop } | { readonly archive: CrewSeatOwedArchive },
     ) =>
       crews
-        .clearHostOwed(instance.id, member.seatName, act)
+        .clearHostOwed(instance.id, member, act)
         .pipe(Effect.mapError(local("Settling an owed act")));
     const send = <S extends Schema.Decoder<unknown>>(
       current: HostedMember,
@@ -160,7 +161,11 @@ const make = Effect.gen(function* () {
       yield* send(
         member,
         "stop",
-        { command_id: owed.stop.commandId, by_agent: owed.stop.byAgent },
+        {
+          command_id: owed.stop.commandId,
+          by_agent: owed.stop.byAgent,
+          ...("replacedAt" in member ? { replaced_by: member.replacedBySeat } : {}),
+        },
         CrewSeatStopResult,
       );
       yield* settle({ stop: owed.stop });
@@ -169,12 +174,17 @@ const make = Effect.gen(function* () {
       yield* crews.serialize(
         instance.id,
         Effect.gen(function* () {
-          const fresh = (yield* crews
+          const current = yield* crews
             .read(instance.id)
-            .pipe(Effect.mapError(local("Reading the Crew"))))?.members.find(
-            (candidate) =>
-              candidate.seatName === member.seatName && candidate.threadId === member.threadId,
-          );
+            .pipe(Effect.mapError(local("Reading the Crew")));
+          const fresh =
+            current === null
+              ? undefined
+              : crewThreads(current).find(
+                  (candidate) =>
+                    candidate.seatName === member.seatName &&
+                    candidate.threadId === member.threadId,
+                );
           const archive = fresh?.hostOwed?.archive;
           if (fresh?.host === undefined || archive === undefined) return;
           yield* send(
@@ -219,8 +229,11 @@ const make = Effect.gen(function* () {
       success: Schema.toCodecJson(CrewSeatWatchResult),
     }).pipe(Effect.catch(goneIfEnded(instance, member)));
     if (watched === "gone") return "gone";
+    // A watch can outlive a replacement or an addition. Never send the roster it started with.
+    const current = yield* crews.read(instance.id).pipe(Effect.mapError(local("Reading the Crew")));
+    if (!current?.members.some((seat) => seat.threadId === member.threadId)) return "gone";
     yield* crews
-      .recordHostRead(instance.id, member.seatName, {
+      .recordHostRead(instance.id, member, {
         shellJson: encodeShell(watched.shell),
         notStarted: watched.not_started,
         readAt: DateTime.formatIso(yield* DateTime.now),
@@ -228,7 +241,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(local("Keeping what the host showed")));
     // Owed from each (re)start until a send lands: the host's copy may be behind.
     const rosterOwed = cursor.rosterOwed
-      ? yield* sendSeatRoster({ instance, member, here, captain }).pipe(
+      ? yield* sendSeatRoster({ instance: current, member, here, captain }).pipe(
           Effect.as(false),
           Effect.orElseSucceed(() => true),
         )
@@ -248,12 +261,12 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(local("Telling the Captain")));
       toldRunId = failed.run_id;
       yield* crews
-        .markHostRunsSeen(instance.id, member.seatName, { ordinal: failed.ordinal, toldRunId })
+        .markHostRunsSeen(instance.id, member, { ordinal: failed.ordinal, toldRunId })
         .pipe(Effect.mapError(local("Recording the run told")));
     }
     if (watched.runs_seen_through !== null)
       yield* crews
-        .markHostRunsSeen(instance.id, member.seatName, {
+        .markHostRunsSeen(instance.id, member, {
           ordinal: watched.runs_seen_through,
           toldRunId,
         })
@@ -264,21 +277,27 @@ const make = Effect.gen(function* () {
   const following = new Set<string>();
 
   /** Follows one seat until it is gone, leaves the roster, or its Crew retires. Whether it ended so. */
-  const follow = (instanceId: string, seatName: string, threadId: string) =>
+  const follow = (instanceId: string, threadId: string) =>
     Effect.suspend(() => {
       let cursor: FollowCursor = { seen: null, rosterOwed: true };
       const step = Effect.gen(function* () {
         const instance = yield* crews
           .read(instanceId)
           .pipe(Effect.mapError(local("Reading the Crew")));
-        const member = instance?.members.find(
-          (candidate) => candidate.seatName === seatName && candidate.threadId === threadId,
-        );
+        const member =
+          instance === null
+            ? undefined
+            : crewThreads(instance).find((candidate) => candidate.threadId === threadId);
         if (instance === null || member?.host === undefined) return true;
         const hosted = { ...member, host: member.host };
         // What the seat is owed goes first, so a retired Crew's seat is archived there too.
         yield* payOwed(instance, hosted);
-        if (instance.archivedAt !== null || member.hostFollow?.goneAt != null) return true;
+        if (
+          "replacedAt" in member ||
+          instance.archivedAt !== null ||
+          member.hostFollow?.goneAt != null
+        )
+          return true;
         const result = yield* followOnce(instance, hosted, cursor);
         if (result === "gone") return true;
         cursor = { seen: result.seen, rosterOwed: result.rosterOwed };
@@ -326,15 +345,17 @@ export const layer = Layer.effect(
       // debt, appears with a `crew` change.
       const scan: Effect.Effect<void> = Effect.gen(function* () {
         for (const instance of yield* crews.listFollowed())
-          for (const member of instance.members)
+          for (const member of crewThreads(instance))
             if (
               member.host !== undefined &&
-              ((instance.archivedAt === null && member.hostFollow?.goneAt == null) ||
+              ((!("replacedAt" in member) &&
+                instance.archivedAt === null &&
+                member.hostFollow?.goneAt == null) ||
                 member.hostOwed !== undefined) &&
               !following.has(member.threadId)
             ) {
               following.add(member.threadId);
-              yield* linked(follow(instance.id, member.seatName, member.threadId)).pipe(
+              yield* linked(follow(instance.id, member.threadId)).pipe(
                 // It may have come back while this one was ending, its change already scanned.
                 Effect.flatMap((ended) => (ended ? scan : Effect.void)),
                 Effect.forkIn(followers),
