@@ -7,14 +7,17 @@ const RUN_RULES = [
   "Pass expectedStepId (currentStepId) and a fresh client_request_id on every change; reuse an ID only to retry that same call.",
   "back moves the position and keeps work already done.",
   "Work directly, use delegate_task for independent pieces you review yourself, or a Crew when workers must collaborate.",
-  "To hand a step to a Crew member or an agent you spawned (never a delegate_task child), pass its participant ID as assignee on next or back, or use assign without moving; omit assignee to hold the step yourself. The holder reports to you with j5_send_message.",
+  "To hand off a step, choose a member of a Crew you captain or a Peer Agent you spawned (never a delegate_task child). A linked machine needs Full access and messaging. Pass the holder's participant ID as assignee on next or back, or use assign without moving. Omit assignee to hold the step yourself. The holder reports to you with j5_send_message.",
   "Ask the person before skipping, reordering or replacing a required step, removing a required persona, or bypassing a checkpoint; call revise only after they ask or approve.",
   "Decide whether an “if applicable” step applies, and say why when you skip it.",
   "complete only after every required outcome and checkpoint is satisfied, then report the result, verification and remaining limitations.",
   "To cancel, call cancel first, then stop workers you assigned (t3_thread_interrupt with stop: true, or task_cancel) and report any you could not stop.",
 ].join(" ");
 
-const personaHints = (response: PlaybookStepResponse): ReadonlyArray<string> => {
+const personaHints = (
+  response: PlaybookStepResponse,
+  staffedPersona: string | undefined,
+): ReadonlyArray<string> => {
   const required = response.requiredPersonas ?? [];
   if (required.length === 0 && response.currentStep?.persona === undefined) return [];
   const hints = [
@@ -24,8 +27,13 @@ const personaHints = (response: PlaybookStepResponse): ReadonlyArray<string> => 
     hints.push(
       "personaRequestId is a pending Owner request for wider launches: you can still use an eligible holder or launch the persona within your own limits, and wait for the decision before any wider route.",
     );
-  if (required.some((persona) => persona.status === "unavailable"))
-    hints.push("Report each unavailable persona and ask the person how to proceed.");
+  const unmet = required.flatMap((entry) => {
+    if (entry.status !== "unavailable") return [];
+    if (entry.persona === staffedPersona && entry.code === "models_exhausted") return [];
+    return [entry.persona];
+  });
+  if (unmet.length > 0)
+    hints.push(`Report ${unmet.join(", ")} as unavailable and ask the person how to proceed.`);
   return hints;
 };
 
@@ -58,14 +66,21 @@ const stateHints = (response: PlaybookStepResponse, isRead: boolean): ReadonlyAr
         ];
   const hints: Array<string> = [];
   const delivery = response.delivery;
+  let staffedPersona: string | undefined;
   if (delivery?.state === "delivered" && delivery.holderArchived)
     hints.push(
       "The step's holder is archived and will not report: take the step back or reassign it with assign.",
     );
-  else if (delivery?.state === "delivered")
+  else if (delivery?.state === "delivered" && delivery.reason)
+    hints.push(
+      "The notice was delivered, but the holder is unavailable. See delivery.reason. Use j5_playbook_run current to check again or j5_playbook_run assign to take back or reassign the step.",
+    );
+  else if (delivery?.state === "delivered") {
+    staffedPersona = response.currentStep?.persona;
     hints.push(
       `The step was handed to ${delivery.participantId ?? "its holder"}. Wait for its report before you move the run.`,
     );
+  }
   if (delivery?.state === "pending")
     hints.push(
       "The hand-off is pending: retry the same call with the same client_request_id, check current, or reassign with assign.",
@@ -78,7 +93,7 @@ const stateHints = (response: PlaybookStepResponse, isRead: boolean): ReadonlyAr
   if (checkpoint !== undefined) hints.push(checkpoint);
   if (response.position !== null && response.position === response.total)
     hints.push("This is the last step: call complete when its work is done.");
-  return [...hints, ...personaHints(response)];
+  return [...hints, ...personaHints(response, staffedPersona)];
 };
 
 /**

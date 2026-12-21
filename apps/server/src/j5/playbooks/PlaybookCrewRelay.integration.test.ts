@@ -268,6 +268,7 @@ it.layer(TestLayer)("Crew playbook hand-off through the real orchestrator", (it)
       });
       yield* worker.drain();
       assert.deepStrictEqual(started.delivery, {
+        reason: "the hand-off could not be recorded",
         state: "pending",
         seat: "reviewer",
         threadId: seatThread,

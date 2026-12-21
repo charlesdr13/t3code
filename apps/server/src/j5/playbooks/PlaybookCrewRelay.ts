@@ -1,4 +1,4 @@
-import { MessageId, ThreadId, type OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import { type ThreadId, type OrchestrationV2StoredEvent } from "@t3tools/contracts";
 import {
   PlaybookError,
   type PlaybookStepDelivery,
@@ -11,39 +11,25 @@ import * as Schema from "effect/Schema";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
-import { stopThread, agentStopReason } from "../a2a/stopThread.ts";
-import { lifecycleCommandId, lifecycleId } from "../a2a/spawnIds.ts";
-import { getThreadRecordsIfPresent } from "../a2a/threadProjectionReads.ts";
-import { crewStepNoticeText } from "./crewStepNotice.ts";
+import {
+  actOnHolder,
+  type HolderAction,
+  type HolderActionError,
+  type HolderResult,
+} from "./holderHost.ts";
 import {
   PlaybookStore,
   playbookError,
   type PlaybookLanding,
   type PlaybookMutation,
+  type StoredPlaybookRun,
 } from "./PlaybookStore.ts";
 
-const PLAYBOOK_STEP_SESSION = "j5-playbook-step";
 const isPlaybookError = Schema.is(PlaybookError);
 const operationFailed = (error: unknown) =>
   isPlaybookError(error)
     ? error
     : playbookError("operation_failed", error instanceof Error ? error.message : String(error));
-const stepCommandId = (runId: string, requestId: string) =>
-  lifecycleCommandId({
-    providerSessionId: PLAYBOOK_STEP_SESSION,
-    requestKey: `${runId}:${requestId}`,
-    operation: "playbook-step",
-  });
-const stepMessageId = (runId: string, requestId: string) =>
-  MessageId.make(
-    lifecycleId({
-      providerSessionId: PLAYBOOK_STEP_SESSION,
-      requestKey: `${runId}:${requestId}`,
-      kind: "message",
-      operation: "playbook-step",
-    }),
-  );
-
 const deliveryOf = (
   landing: PlaybookLanding,
   ownerThreadId: string,
@@ -78,6 +64,36 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
   const locks = yield* KeyedLock.make<string>();
   const withRun = locks.withLock;
 
+  const act = Effect.fn("PlaybookCrewRelay.act")(function* (
+    run: StoredPlaybookRun,
+    action: HolderAction,
+  ): Effect.fn.Return<HolderResult, HolderActionError | PlaybookError> {
+    const {
+      holderParticipantId,
+      holderThreadId,
+      assignedByParticipantId,
+      ownerThreadId,
+      holderHost,
+    } = run;
+    if (!holderParticipantId || !holderThreadId || !assignedByParticipantId)
+      return {
+        state: "gone",
+        reason: "The recorded holder or assigning owner identity cannot be resolved.",
+      };
+    const status = yield* store.holderMembership(ownerThreadId, holderParticipantId);
+    if (status.state !== "eligible") return status;
+    const { seat } = status;
+    if (holderHost) {
+      if (
+        (seat?.crew_instance_id ?? null) !== holderHost.crewId ||
+        (seat && seat.host_environment_id !== holderHost.environmentId)
+      )
+        return { state: "gone", reason: "The recorded holder is no longer a member of this Crew." };
+      return yield* store.callLinkedHolder(ownerThreadId, holderThreadId, holderHost, action);
+    }
+    return yield* actOnHolder(threads, holderThreadId, assignedByParticipantId, action);
+  });
+
   const finishCancellation = Effect.fn("PlaybookCrewRelay.finishCancellation")(function* (
     runId: string,
   ) {
@@ -87,29 +103,12 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
       if (run.holderThreadId === null) return { status: "no_holder" as const, reason: null };
       if (run.holderThreadId === run.ownerThreadId)
         return { status: "owner_held" as const, reason: null };
-      const target = yield* getThreadRecordsIfPresent(threads, run.holderThreadId, []);
-      if (target === null || target.thread.deletedAt !== null)
-        return { status: "failed" as const, reason: "The holder thread is unavailable." };
-      const command = {
-        commandId: lifecycleCommandId({
-          providerSessionId: "j5-playbook-cancel",
-          requestKey: runId,
-          operation: "stop-holder",
-        }),
-        threadId: run.holderThreadId,
-        reason: agentStopReason("Playbook cancelled"),
-      };
-      const stopped = yield* stopThread(threads, command);
-      const interrupted = stopped.storedEvents.some(
-        ({ event }) =>
-          (event.type === "run.updated" && event.payload.status === "interrupted") ||
-          (event.type === "turn-item.updated" &&
-            event.payload.type === "run_interrupt_request" &&
-            event.payload.providerTurnId !== null),
-      );
+      const stopped = yield* act(run, { kind: "stop", runId });
+      if (stopped.state === "stop_requested" || stopped.state === "already_idle")
+        return { status: stopped.state, reason: null };
       return {
-        status: interrupted ? ("stop_requested" as const) : ("already_idle" as const),
-        reason: null,
+        status: "failed" as const,
+        reason: "reason" in stopped ? stopped.reason : "The holder did not confirm Stop.",
       };
     }).pipe(
       Effect.catchCause((cause) =>
@@ -149,71 +148,64 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
   ) {
     const landing = yield* store.landing(runId, requestId);
     const run = yield* store.runById(runId);
-    if (landing === null || run === null) return { delivery: null, reason: null };
-    const result = (record: PlaybookLanding, reason: string | null = null) => ({
-      delivery: deliveryOf(record, run.ownerThreadId),
-      reason,
-    });
+    if (landing === null || run === null) return null;
+    const result = (record: PlaybookLanding, reason: string | null = null, archived = false) => {
+      const delivery = deliveryOf(record, run.ownerThreadId);
+      return delivery && reason
+        ? { ...delivery, reason, ...(archived ? { holderArchived: true } : {}) }
+        : delivery;
+    };
     if (landing.resolvedAt !== null) return result(landing);
-    if (run.status !== "active")
-      return result(yield* store.resolveLanding(runId, requestId, "skipped"));
     if (
-      landing.targetThreadId === null ||
-      landing.targetParticipantId === null ||
-      landing.assignedByParticipantId === null
+      run.status !== "active" ||
+      run.currentStepId !== landing.stepId ||
+      run.holderThreadId !== landing.targetThreadId ||
+      run.holderParticipantId !== landing.targetParticipantId
     )
-      return {
-        delivery: {
-          state: "pending" as const,
-          seat: landing.targetSeat,
-          threadId: landing.targetThreadId,
-          participantId: landing.targetParticipantId,
-        },
-        reason:
-          "the recorded holder or assigning owner identity cannot be resolved; use j5_playbook_run assign to take back or reassign this step",
-      };
+      return result(yield* store.resolveLanding(runId, requestId, "skipped"));
+    if (!landing.targetThreadId || !landing.targetParticipantId || !landing.assignedByParticipantId)
+      return result(
+        landing,
+        "The recorded holder or assigning owner identity cannot be resolved. Use j5_playbook_run assign to take back or reassign this step.",
+      );
     const { step, ...playbook } = yield* store.snapshotStep(run, landing.stepId);
     if (step === null) return result(yield* store.resolveLanding(runId, requestId, "skipped"));
-    const targetThreadId = ThreadId.make(landing.targetThreadId);
-    if (targetThreadId === run.ownerThreadId)
+    if (landing.targetThreadId === run.ownerThreadId)
       return result(yield* store.resolveLanding(runId, requestId, "captain"));
-    const ownerParticipantId = landing.assignedByParticipantId;
-    const sent = yield* Effect.gen(function* () {
-      const target = yield* getThreadRecordsIfPresent(threads, targetThreadId, []);
-      if (target === null || target.thread.archivedAt !== null || target.thread.deletedAt !== null)
-        return false;
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        createdBy: "system",
-        creationSource: "server",
-        commandId: stepCommandId(runId, requestId),
-        threadId: targetThreadId,
-        messageId: stepMessageId(runId, requestId),
-        text: crewStepNoticeText({
-          playbookName: playbook.name,
-          playbookTitle: playbook.title,
-          stepId: step.id,
-          stepTitle: step.title,
-          position: playbook.position,
-          total: playbook.total,
-          ownerParticipantId,
-          prompt: step.prompt,
-        }),
-        attachments: [],
-        modelSelection: target.thread.modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
-      return true;
+    const sent = yield* act(run, {
+      kind: "deliver",
+      runId,
+      requestId,
+      persona: step.persona ?? null,
+      step: {
+        playbookName: playbook.name,
+        playbookTitle: playbook.title,
+        stepId: step.id,
+        stepTitle: step.title,
+        position: playbook.position,
+        total: playbook.total,
+        prompt: step.prompt,
+      },
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("J5 playbook step hand-off remains pending", {
           runId,
           requestId,
           error,
-        }).pipe(Effect.as(false)),
+        }).pipe(
+          Effect.as({
+            state: "unreachable",
+            reason: "The holder's thread could not accept the notice.",
+          } as const),
+        ),
       ),
     );
-    if (!sent) return result(landing, "the holder's thread could not accept the notice");
+    if (sent.state !== "delivered")
+      return result(
+        landing,
+        "reason" in sent ? sent.reason : "The holder did not confirm the notice.",
+        sent.state === "archived",
+      );
     const resolved = yield* store.resolveLanding(runId, requestId, "delivered").pipe(Effect.option);
     return resolved._tag === "Some"
       ? result(resolved.value)
@@ -222,11 +214,11 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
 
   const drainLocked = Effect.fn("PlaybookCrewRelay.drainLocked")(function* (runId: string) {
     for (const landing of yield* store.pendingLandings(runId)) {
-      const { delivery, reason } = yield* handOff(runId, landing.requestId);
+      const delivery = yield* handOff(runId, landing.requestId);
       if (delivery?.state === "pending" || delivery?.state === "blocked")
         return yield* playbookError(
           "delivery_pending",
-          `The hand-off of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending: ${reason ?? "retry it"}. Use j5_playbook_run assign to take back or reassign a stuck step.`,
+          `The handoff of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending. ${delivery.reason ?? "Retry the handoff."} Use j5_playbook_run assign to take back or reassign the step.`,
         );
     }
   });
@@ -240,13 +232,21 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
     if (run.personaBlockReason !== null) return blockedDelivery(run.personaBlockReason);
     if (landing !== null) {
       const delivery = deliveryOf(landing, run.ownerThreadId);
-      const target =
-        run.holderThreadId === null
-          ? null
-          : yield* getThreadRecordsIfPresent(threads, run.holderThreadId, []);
-      return delivery === null
-        ? null
-        : { ...delivery, ...(target?.thread.archivedAt != null ? { holderArchived: true } : {}) };
+      if (!delivery || delivery.state === "captain") return delivery;
+      const status = yield* act(run, { kind: "inspect" });
+      if ("reason" in status)
+        return {
+          ...delivery,
+          reason: status.reason,
+          ...(status.state === "archived" ? { holderArchived: true } : {}),
+        };
+      return delivery.state === "pending"
+        ? {
+            ...delivery,
+            reason:
+              "The holder has not accepted the notice yet. Retry the handoff or use j5_playbook_run assign.",
+          }
+        : delivery;
     }
     return null;
   }, Effect.mapError(operationFailed));
@@ -254,7 +254,8 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
     response: PlaybookStepResponse,
     requestId: string,
   ) {
-    yield* handOff(response.runId, requestId);
+    const sent = yield* handOff(response.runId, requestId);
+    if (sent && (!response.replayed || sent.reason)) return withDelivery(response, sent);
     return withDelivery(
       response,
       response.status === "active"
@@ -294,7 +295,12 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
     return yield* withRun(
       run.runId,
       Effect.gen(function* () {
-        if (input.operation !== "assign" && input.operation !== "cancel")
+        if (
+          input.operation !== "assign" &&
+          input.operation !== "cancel" &&
+          (yield* store.runById(input.runId))?.currentStepId === input.expectedStepId &&
+          !(yield* store.landing(run.runId, input.client_request_id))
+        )
           yield* drainLocked(run.runId);
         const response = yield* store.mutate(owner, input);
         if (input.operation === "cancel") {
@@ -314,10 +320,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
     runId: string,
     requestId: string,
   ) {
-    return yield* withRun(
-      runId,
-      handOff(runId, requestId).pipe(Effect.map(({ delivery }) => delivery)),
-    );
+    return yield* withRun(runId, handOff(runId, requestId));
   });
   const drainRun = Effect.fn("j5.playbooks.playbookCrewRelay.drainRun")(function* (runId: string) {
     yield* withRun(runId, drainLocked(runId));

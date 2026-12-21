@@ -546,6 +546,7 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         "t3_thread_launch",
         "t3_project_delete",
         "j5_crew_seat",
+        "j5_playbook_holder",
       ].entries()) {
         const response = yield* httpClient.post("/mcp", {
           headers: {
@@ -788,6 +789,7 @@ it.effect("offers t3_thread_launch to another environment's link and lets it cal
       const payload = yield* decodeToolsListPayload(lastRpcMessage(list));
       const linkTools = payload.result.tools.map((tool) => tool.name);
       expect(linkTools).toContain("t3_thread_launch");
+      expect(linkTools).toContain("j5_playbook_holder");
       // A client from outside a thread is offered only what it can use without one.
       for (const listed of [
         "j5_send_message",
@@ -860,6 +862,9 @@ it.effect("offers t3_thread_launch to another environment's link and lets it cal
         lastRpcMessage(yield* outside(2, "tools/list", {})),
       );
       expect(outsideTools.result.tools.map((tool) => tool.name)).toContain("t3_workflow");
+      expect(outsideTools.result.tools.map((tool) => tool.name)).not.toContain(
+        "j5_playbook_holder",
+      );
       expect(yield* eventNames(outsideToken)).toContain("workflow.run_ended");
       expect(linkTools).not.toContain("t3_workflow");
       const refused = yield* decodeRpcFailure(

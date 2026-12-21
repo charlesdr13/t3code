@@ -7,6 +7,7 @@ import {
 import * as SpawnAgentService from "../SpawnAgentService.ts";
 import * as RequestReplayService from "../RequestReplayService.ts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+import { HOLDER_TOOL, HolderRequest, HolderResult } from "../../playbooks/holderHost.ts";
 import { playbookTools } from "../../playbooks/mcp.ts";
 import * as Schema from "effect/Schema";
 import { CrewArchiveWorktree } from "@t3tools/contracts/j5";
@@ -1008,4 +1009,17 @@ export const J5Toolkit = Toolkit.make(
   J5ArchiveCrewTool,
   J5ClearOwnAskTool,
   J5CrewSeatTool,
+  Tool.make(HOLDER_TOOL, {
+    parameters: HolderRequest,
+    success: HolderResult,
+    failure: J5McpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService,
+      LinkSessionService,
+      PeerRegistryService,
+      SqlClient.SqlClient,
+    ],
+  }).annotate(McpSchema.EnabledWhen, linkSessionsOnly),
 );

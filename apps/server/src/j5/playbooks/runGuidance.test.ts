@@ -42,6 +42,17 @@ const delivered = {
   threadId: "holder",
   participantId: "agent:holder",
 };
+const critic = {
+  persona: "critic",
+  status: "unavailable",
+  code: "models_exhausted",
+  reason: "No local model.",
+} as const;
+const review = {
+  currentStep: { id: "draft", title: "Draft", prompt: "Review it.", persona: "critic" },
+  delivery: delivered,
+  requiredPersonas: [critic],
+};
 
 describe("runGuidance", () => {
   it.each<[string, Partial<PlaybookStepResponse>, boolean, string, string]>([
@@ -74,6 +85,38 @@ describe("runGuidance", () => {
       "is approved",
     ],
     ["delivered step", { delivery: delivered }, true, "Wait for its report", "archived"],
+    [
+      "delivered to a matching persona with a host-only model",
+      { ...review, steps: [{ id: "draft", title: "Draft" }], total: 1 },
+      true,
+      "Wait for its report",
+      "ask the person how to proceed",
+    ],
+    [
+      "delivered with another required persona still unavailable",
+      { ...review, requiredPersonas: [critic, { ...critic, persona: "publisher" }] },
+      true,
+      "Report publisher as unavailable and ask the person how to proceed",
+      "critic",
+    ],
+    [
+      "unavailable persona without a matching holder",
+      {
+        currentStep: null,
+        delivery: { state: "blocked", seat: null, threadId: null, reason: critic.reason },
+        requiredPersonas: [critic],
+      },
+      true,
+      "ask the person how to proceed",
+      "Wait for its report",
+    ],
+    [
+      "delivered step whose holder was later replaced",
+      { delivery: { ...delivered, reason: "The holder was replaced." } },
+      true,
+      "j5_playbook_run assign",
+      "Wait for its report",
+    ],
     [
       "archived holder",
       { delivery: { ...delivered, holderArchived: true } },

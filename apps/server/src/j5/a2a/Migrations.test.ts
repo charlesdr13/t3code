@@ -175,6 +175,7 @@ it.effect("tracks J5 A2A migrations independently from upstream migrations", () 
       { migration_id: 83, name: "PlaybookCheckpoints" },
       { migration_id: 84, name: "PlaybookRequiredPersonas" },
       { migration_id: 85, name: "ReplacedCrewHosts" },
+      { migration_id: 86, name: "PlaybookLinkedHolders" },
     ]);
     assert.deepStrictEqual(
       migrationEntries.map(([id, name]) => [id, name]),
@@ -262,6 +263,7 @@ it.effect("tracks J5 A2A migrations independently from upstream migrations", () 
         [83, "PlaybookCheckpoints"],
         [84, "PlaybookRequiredPersonas"],
         [85, "ReplacedCrewHosts"],
+        [86, "PlaybookLinkedHolders"],
       ],
     );
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -1512,7 +1514,7 @@ it.effect("recreates earlier-shaped crews tables when 14 runs over them", () =>
         13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
         36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
         59, 60, 61, 62, 63, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83,
-        84, 85,
+        84, 85, 86,
       ],
     );
     const memberColumns = yield* sql<{ readonly name: string }>`
@@ -1769,6 +1771,29 @@ it.effect("cancels only active pre-copy playbook runs when adding snapshots", ()
       holder_stop_json: string | null;
     }>`SELECT holder_stop_json FROM j5_playbook_run WHERE status = 'cancelled'`;
     assert.isTrue(cancelled.every((run) => run.holder_stop_json === null));
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("recovers a linked spawner from the route home without changing local spawns", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runJ5A2AMigrations({ toMigrationInclusive: 84 });
+    yield* sql`INSERT INTO j5_a2a_project_ledger (project_id, created_at) VALUES ('project', 'before')`;
+    yield* sql`INSERT INTO j5_a2a_peer_route (participant_id, environment_id, project_id, recorded_at)
+      VALUES ('owner', 'work', 'project', 'before')`;
+    yield* sql`INSERT INTO j5_a2a_participant_placement
+      (project_id, participant_id, provenance_kind, provenance_participant_id, provenance_source,
+       created_event_seq, updated_event_seq)
+      VALUES ('project','peer','spawned-by','owner','j5_spawn',1,1),
+             ('project','local','spawned-by','captain','j5_spawn',2,2)`;
+    yield* runJ5A2AMigrations();
+    assert.deepStrictEqual(
+      yield* sql`SELECT participant_id, spawner_environment_id FROM j5_a2a_participant_placement ORDER BY participant_id`,
+      [
+        { participant_id: "local", spawner_environment_id: null },
+        { participant_id: "peer", spawner_environment_id: "work" },
+      ],
+    );
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 

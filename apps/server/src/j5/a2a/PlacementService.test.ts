@@ -161,6 +161,11 @@ it.effect("roots a child spawned from a linked machine, and refuses that spawner
       provenance: spawnedBy(remoteSpawner),
     });
     assert.isFalse(replayed.committed);
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepStrictEqual(
+      yield* sql`SELECT spawner_environment_id FROM j5_a2a_participant_placement WHERE participant_id = ${child.id}`,
+      [{ spawner_environment_id: remoteProvenance.spawnedByEnvironmentId }],
+    );
 
     const unlinkedError = yield* Effect.flip(
       record({ index: 2, participant: unlinkedChild, provenance: spawnedBy(remoteSpawner) }),

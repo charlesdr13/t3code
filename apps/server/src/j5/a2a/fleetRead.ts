@@ -331,7 +331,10 @@ export const makeFleetRead = Effect.gen(function* () {
               stepTitle: run.stepTitle,
               state: run.state,
               holderParticipantId: holder,
-              holderLabel: holder === null ? "unknown holder" : (names.get(holder) ?? holder),
+              holderLabel:
+                holder === null
+                  ? "unknown holder"
+                  : (run.holderName ?? names.get(holder) ?? holder),
             });
           }
         for (const crew of projectCrews)

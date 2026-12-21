@@ -14,6 +14,7 @@ import {
   EnvironmentId,
   ProjectId,
 } from "@t3tools/contracts";
+import { serveHolder } from "../../playbooks/holderHost.ts";
 import { playbookHandlers } from "../../playbooks/mcp.ts";
 import { crewSeatHandler } from "./crewSeatHandler.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -712,6 +713,14 @@ const handlers = {
     }).pipe(Effect.mapError(failure)),
   ),
   j5_crew_seat: crewSeatHandler,
+  j5_playbook_holder: j5Writes((input: Parameters<typeof serveHolder>[0]) =>
+    serveHolder(input).pipe(
+      Effect.mapError((error) => ({
+        code: "orchestration_error",
+        message: error instanceof Error ? error.message : String(error),
+      })),
+    ),
+  ),
   j5_clear_own_ask: actsAsThreadCaller(
     "j5_clear_own_ask",
     "An outside agent cannot ask, so it has no ask to withdraw.",

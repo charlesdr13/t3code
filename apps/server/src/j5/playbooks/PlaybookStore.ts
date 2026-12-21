@@ -63,7 +63,8 @@ import { durationMsBetween, j5AnalyticsRecorder } from "../analytics/recorder.ts
 import { assessRequiredPersonas } from "./requiredPersonas.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { CrewMemberModels } from "../agents/crewMemberModels.ts";
-import { participantIdForThread } from "../a2a/HomeRegistrar.ts";
+import { decodeHost, type HolderHost, makeLinkedHolders } from "./linkedHolders.ts";
+import { participantIdForThread, threadIdForParticipant } from "../a2a/HomeRegistrar.ts";
 
 const isPlaybookError = Schema.is(PlaybookError);
 // Any file stem that stays inside the playbook directory; such files are listed and deletable
@@ -126,6 +127,7 @@ export type StoredPlaybookRun = PlaybookRun & {
   readonly definition: PlaybookDefinition | null;
   readonly personaBlockReason: string | null;
   readonly requiredPersonas: typeof PlaybookRequiredPersonas.Type | null;
+  readonly holderHost: HolderHost | null;
   readonly holderParticipantId: string | null;
   readonly holderThreadId: ThreadId | null;
   readonly assignedByParticipantId: string | null;
@@ -157,6 +159,7 @@ type RunRow = {
   owner_thread_id: string;
   definition_path: string;
   current_step_id: string;
+  holder_host_json: string | null;
   holder_participant_id: string | null;
   holder_thread_id: string | null;
   assigned_by_participant_id: string | null;
@@ -189,6 +192,7 @@ const fromRow = (row: RunRow): StoredPlaybookRun => ({
   ownerThreadId: ThreadId.make(row.owner_thread_id),
   definitionPath: row.definition_path,
   currentStepId: row.current_step_id,
+  holderHost: row.holder_host_json == null ? null : decodeHost(row.holder_host_json),
   holderParticipantId: row.holder_participant_id,
   holderThreadId: row.holder_thread_id === null ? null : ThreadId.make(row.holder_thread_id),
   assignedByParticipantId: row.assigned_by_participant_id,
@@ -258,6 +262,7 @@ export type PlaybookMutation = {
 
 const buildPlaybookStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const linked = yield* makeLinkedHolders;
   const writer = yield* A2ALedgerTransactionWriter;
   const delivery = yield* Effect.serviceOption(A2ADeliveryWorker);
   const requests = makePlaybookRequests(
@@ -480,6 +485,7 @@ const buildPlaybookStore = Effect.gen(function* () {
   const present = (
     {
       definition: _snapshot,
+      holderHost: _host,
       requiredPersonas: _statuses,
       personaBlockReason,
       ...run
@@ -533,16 +539,31 @@ const buildPlaybookStore = Effect.gen(function* () {
   const remember = (owner: ThreadId, key: string, request: string, runId: string) =>
     sql`INSERT INTO j5_playbook_request (owner_thread_id, request_id, request_json, run_id)
       VALUES (${owner}, ${key}, ${request}, ${runId})`;
+  // Never wait for another machine with the writer permit or a database transaction open.
+  const prepareHost = Effect.fn("PlaybookStore.prepareHost")(function* (
+    owner: ThreadId,
+    key: string,
+    request: string,
+    assignee?: string,
+  ) {
+    if (!assignee || (yield* replay(owner, key, request))) return null;
+    yield* requireOwner(owner);
+    return yield* Effect.result(linked.prepare(owner, assignee));
+  });
   type Holder = {
     participantId: string;
     threadId: ThreadId;
     assignedBy: string;
     seat: string | null;
+    host: HolderHost | null;
   };
   const resolveHolder = Effect.fn("PlaybookStore.resolveHolder")(function* (
     owner: ThreadId,
-    assignee?: string,
+    assignee: string | undefined,
+    prepared: Effect.Success<ReturnType<typeof prepareHost>>,
   ) {
+    if (prepared?._tag === "Failure") return yield* prepared.failure;
+    const host = prepared?.success ?? null;
     const ownerRows = yield* sql<{
       project_id: string;
       participant_id: string;
@@ -551,12 +572,29 @@ const buildPlaybookStore = Effect.gen(function* () {
     const ownerRow = ownerRows.length === 1 ? ownerRows[0] : undefined;
     const assignedBy = ownerRow?.participant_id ?? participantIdForThread(owner);
     if (assignee === undefined)
-      return { participantId: assignedBy, threadId: owner, assignedBy, seat: null };
+      return { participantId: assignedBy, threadId: owner, assignedBy, seat: null, host: null };
     if (!ownerRow)
       return yield* playbookError(
         "invalid_assignee",
         "The owner has no active participant identity for a hand-off.",
       );
+    const status = yield* linked.member(owner, assignee);
+    if (status.state !== "eligible") return yield* playbookError("invalid_assignee", status.reason);
+    const { seat } = status;
+    if (host !== null) {
+      const threadId = threadIdForParticipant(assignee);
+      if (
+        !threadId ||
+        assignedBy !== participantIdForThread(owner) ||
+        (seat?.crew_instance_id ?? null) !== host.crewId ||
+        (seat && seat.host_environment_id !== host.environmentId)
+      )
+        return yield* playbookError(
+          "invalid_assignee",
+          "The linked holder changed before assignment.",
+        );
+      return { participantId: assignee, threadId, assignedBy, seat: seat?.seat_name ?? null, host };
+    }
     const targets = yield* sql<{
       project_id: string;
       participant_id: string;
@@ -571,7 +609,7 @@ const buildPlaybookStore = Effect.gen(function* () {
     )
       return yield* playbookError(
         "invalid_assignee",
-        `Participant ${assignee} is not an active local agent in the owner's project.`,
+        `Participant ${assignee} is not an eligible Peer or Crew member of this owner.`,
       );
     const target = targets[0]!;
     if (target.thread_id === owner)
@@ -588,24 +626,20 @@ const buildPlaybookStore = Effect.gen(function* () {
         "invalid_assignee",
         `Participant ${assignee}'s thread is archived, deleted, or unavailable.`,
       );
-    const crew = yield* sql<{
-      seat_name: string;
-    }>`SELECT member.seat_name FROM j5_agent_crew_member member
-      JOIN j5_agent_crew_instance instance ON instance.id = member.crew_instance_id
-      WHERE member.participant_id = ${assignee} AND instance.captain_thread_id = ${owner}
-        AND instance.archived_at IS NULL LIMIT 1`;
-    if (crew[0])
+    if (seat && seat.host_environment_id === null)
       return {
         participantId: assignee,
         threadId: ThreadId.make(target.thread_id),
         assignedBy,
-        seat: crew[0].seat_name,
+        seat: seat.seat_name,
+        host: null,
       };
     const spawned = yield* sql<{
       participant_id: string;
     }>`SELECT participant_id FROM j5_a2a_participant_placement
       WHERE project_id = ${ownerRow.project_id} AND participant_id = ${assignee}
         AND provenance_kind = 'spawned-by' AND provenance_participant_id = ${assignedBy}
+        AND spawner_environment_id IS NULL
       LIMIT 1`;
     if (!spawned[0])
       return yield* playbookError(
@@ -617,6 +651,7 @@ const buildPlaybookStore = Effect.gen(function* () {
       threadId: ThreadId.make(target.thread_id),
       assignedBy,
       seat: null,
+      host: null,
     };
   });
   const threadPersona = Effect.fn("PlaybookStore.threadPersona")(function* (threadId: ThreadId) {
@@ -655,18 +690,29 @@ const buildPlaybookStore = Effect.gen(function* () {
   const assertRequiredHolder = Effect.fn("PlaybookStore.assertRequiredHolder")(function* (
     step: PlaybookStep | undefined,
     threadId: ThreadId | null,
+    host: HolderHost | null,
     statuses?: typeof PlaybookRequiredPersonas.Type,
   ) {
     if (step?.persona === undefined) return;
     const persona = step.persona;
     const status = statuses?.find((entry) => entry.persona === persona);
-    if (status?.status === "unavailable")
+    // Launch availability is assessed here. A linked holder already runs its pinned model there.
+    if (status?.status === "unavailable" && !(host && status.code === "models_exhausted"))
       return yield* playbookError(
         "persona_unavailable",
         `Step "${step.id}" requires persona "${persona}". ${status.reason}`,
       );
-    const thread = threadId === null ? undefined : yield* threadPersona(threadId);
-    if (thread?.agentPersonaAssignment?.personaId !== persona)
+    if (host && host.persona === undefined)
+      return yield* playbookError(
+        "persona_unavailable",
+        "The holder's machine did not answer. Retry when it can verify the required persona.",
+      );
+    const recorded = host
+      ? host.persona
+      : threadId === null
+        ? null
+        : (yield* threadPersona(threadId))?.agentPersonaAssignment?.personaId;
+    if (recorded !== persona)
       return yield* playbookError(
         "required_persona_mismatch",
         `Step "${step.id}" requires a holder running persona "${persona}". Assign it to a matching participant.`,
@@ -931,6 +977,7 @@ const buildPlaybookStore = Effect.gen(function* () {
       assignee === undefined
         ? (legacyRequest ?? encodeRequest(["start", definitionPath]))
         : encodeRequest(["start", definitionPath, null, assignee]);
+    const host = yield* prepareHost(owner, key, request, assignee);
     return yield* Effect.gen(function* () {
       const previous = yield* replay(owner, key, request);
       if (previous) return yield* view(previous, true);
@@ -947,9 +994,9 @@ const buildPlaybookStore = Effect.gen(function* () {
       const firstStep = definition.steps[0]!;
       const result = yield* Effect.gen(function* () {
         yield* requireOwner(owner);
-        const target = yield* resolveHolder(owner, assignee);
+        const target = yield* resolveHolder(owner, assignee, host);
         const checked = yield* Effect.result(
-          assertRequiredHolder(firstStep, target.threadId, statuses),
+          assertRequiredHolder(firstStep, target.threadId, target.host, statuses),
         );
         const holder = checked._tag === "Success" ? target : null;
         const timestamp = yield* now;
@@ -968,6 +1015,7 @@ const buildPlaybookStore = Effect.gen(function* () {
           ownerThreadId: owner,
           definitionPath,
           currentStepId: firstStep.id,
+          holderHost: holder?.host ?? null,
           holderParticipantId: holder?.participantId ?? null,
           holderThreadId: holder?.threadId ?? null,
           assignedByParticipantId: holder?.assignedBy ?? null,
@@ -976,9 +1024,9 @@ const buildPlaybookStore = Effect.gen(function* () {
           updatedAt: timestamp,
         };
         yield* sql`INSERT INTO j5_playbook_run (run_id, owner_thread_id, definition_path, current_step_id, status, created_at, updated_at, definition_json,
-            holder_participant_id, holder_thread_id, assigned_by_participant_id, start_event_sequence, required_personas_json, persona_block_reason, persona_request_id, persona_picks_json)
+            holder_host_json, holder_participant_id, holder_thread_id, assigned_by_participant_id, start_event_sequence, required_personas_json, persona_block_reason, persona_request_id, persona_picks_json)
           VALUES (${run.runId}, ${owner}, ${definitionPath}, ${run.currentStepId}, ${run.status}, ${timestamp}, ${timestamp}, ${encodeDefinition(definition)},
-            ${run.holderParticipantId}, ${run.holderThreadId}, ${run.assignedByParticipantId},
+            ${run.holderHost ? encodeJson(run.holderHost) : null}, ${run.holderParticipantId}, ${run.holderThreadId}, ${run.assignedByParticipantId},
             (SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events), ${encodeRequiredPersonas(statuses)}, ${run.personaBlockReason}, ${personaRequestId}, ${personaRequestId ? encodeJson(picks) : null})`;
         if (holder !== null) yield* land(run.runId, key, run.currentStepId, timestamp, holder);
         const limited = statuses.flatMap((entry) =>
@@ -1059,6 +1107,12 @@ const buildPlaybookStore = Effect.gen(function* () {
         ? [...baseRequest, input.assignee]
         : baseRequest,
     );
+    const host =
+      "assignee" in input &&
+      input.assignee !== undefined &&
+      (yield* readRun(owner, input.runId)).currentStepId === input.expectedStepId
+        ? yield* prepareHost(owner, input.client_request_id, request, input.assignee)
+        : null;
     return yield* Effect.gen(function* () {
       const previous = yield* replay(owner, input.client_request_id, request);
       if (previous) return yield* view(previous, true);
@@ -1157,7 +1211,7 @@ const buildPlaybookStore = Effect.gen(function* () {
           );
         const revised = input.operation === "revise" && encodeJson(oldStep) !== encodeJson(newStep);
         if (input.operation === "next" || input.operation === "complete")
-          yield* assertRequiredHolder(oldStep, run.holderThreadId);
+          yield* assertRequiredHolder(oldStep, run.holderThreadId, run.holderHost);
         const updatedAt = yield* now;
         if (input.operation === "next" || input.operation === "complete") {
           const step = run.definition?.steps.find((step) => step.id === run.currentStepId);
@@ -1194,11 +1248,17 @@ const buildPlaybookStore = Effect.gen(function* () {
               (revised &&
                 (run.personaBlockReason !== null ||
                   (personaChanged && input.assignee !== undefined)))))
-            ? yield* resolveHolder(owner, input.assignee)
+            ? yield* resolveHolder(owner, input.assignee, host)
             : null;
+        const holderHost = holder === null ? run.holderHost : holder.host;
         if (holder !== null || revised) {
           const statuses = revisedPersonas.statuses;
-          yield* assertRequiredHolder(newStep, holder?.threadId ?? run.holderThreadId, statuses);
+          yield* assertRequiredHolder(
+            newStep,
+            holder?.threadId ?? run.holderThreadId,
+            holderHost,
+            statuses,
+          );
         }
 
         const keepsCheckpoint =
@@ -1247,6 +1307,7 @@ const buildPlaybookStore = Effect.gen(function* () {
         yield* sql`UPDATE j5_playbook_run SET current_step_id = ${currentStepId}, status = ${status}, updated_at = ${updatedAt},
             cancel_reason = ${input.operation === "cancel" ? "agent_cancelled" : (run.cancelReason ?? null)},
             persona_block_reason = ${holder === null ? run.personaBlockReason : null},
+            holder_host_json = ${holderHost ? encodeJson(holderHost) : null},
             holder_participant_id = ${holder?.participantId ?? run.holderParticipantId},
             holder_thread_id = ${holder?.threadId ?? run.holderThreadId},
             assigned_by_participant_id = ${holder?.assignedBy ?? run.assignedByParticipantId}
@@ -1274,6 +1335,7 @@ const buildPlaybookStore = Effect.gen(function* () {
             revisionCount,
             latestRevision,
             personaBlockReason: holder === null ? run.personaBlockReason : null,
+            holderHost,
             holderParticipantId: holder?.participantId ?? run.holderParticipantId,
             holderThreadId: holder?.threadId ?? run.holderThreadId,
             assignedByParticipantId: holder?.assignedBy ?? run.assignedByParticipantId,
@@ -1303,7 +1365,7 @@ const buildPlaybookStore = Effect.gen(function* () {
     steps_json: string;
   };
   const progressColumns = sql`run_id, owner_thread_id, definition_path, current_step_id,
-    holder_participant_id, holder_thread_id, assigned_by_participant_id, status, created_at,
+    holder_host_json, holder_participant_id, holder_thread_id, assigned_by_participant_id, status, created_at,
     updated_at, crew_instance_id, cancel_reason, holder_stop_json, revision_count, latest_revision_json,
     NULL AS definition_json, checkpoint_summary, required_personas_json, persona_request_id, persona_block_reason,
     json_extract(definition_json, '$.title') AS title, json_extract(definition_json, '$.description') AS description,
@@ -1327,7 +1389,8 @@ const buildPlaybookStore = Effect.gen(function* () {
         WHERE membership.thread_id = run.owner_thread_id AND inbox.status = 'open'
           AND inbox.exchange_id IS NOT run.checkpoint_request_id
       )) AS blocked,
-      CASE WHEN run.holder_thread_id <> run.owner_thread_id THEN holder.title END AS holder_name
+      CASE WHEN run.holder_thread_id <> run.owner_thread_id
+        THEN coalesce(run.holder_host_json ->> '$.name', holder.title) END AS holder_name
       FROM j5_playbook_run run
       LEFT JOIN orchestration_v2_projection_threads holder ON holder.thread_id = run.holder_thread_id
       LEFT JOIN j5_a2a_exchange checkpoint ON checkpoint.exchange_id = run.checkpoint_request_id
@@ -1496,13 +1559,14 @@ const buildPlaybookStore = Effect.gen(function* () {
         | "holder_thread_id"
         | "persona_block_reason"
       > & {
+        holder_name: string | null;
         delivery_outcome: PlaybookLanding["outcome"];
         position: number;
         total: number;
         step_title: string;
       }
     >`SELECT run.run_id, run.owner_thread_id, run.current_step_id, run.holder_participant_id,
-      run.holder_thread_id, run.persona_block_reason, delivery.outcome AS delivery_outcome,
+      run.holder_thread_id, run.holder_host_json ->> '$.name' AS holder_name, run.persona_block_reason, delivery.outcome AS delivery_outcome,
       COALESCE(step.key + 1, 0) AS position,
       COALESCE(json_array_length(definition_json, '$.steps'), 0) AS total,
       COALESCE(step.value ->> '$.title', run.current_step_id) AS step_title
@@ -1522,6 +1586,7 @@ const buildPlaybookStore = Effect.gen(function* () {
         total: row.total,
         stepId: row.current_step_id,
         stepTitle: row.step_title,
+        ...(row.holder_name ? { holderName: row.holder_name } : {}),
         holderParticipantId: row.holder_participant_id,
         state:
           row.persona_block_reason !== null
@@ -1535,6 +1600,8 @@ const buildPlaybookStore = Effect.gen(function* () {
     });
   }, Effect.mapError(storageError));
   return {
+    holderMembership: linked.member,
+    callLinkedHolder: linked.call,
     // Include the current revision so subscribing after a mutation still refreshes the view.
     changes: SubscriptionRef.changes(revision),
     sources: () =>

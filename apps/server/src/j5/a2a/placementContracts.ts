@@ -16,7 +16,7 @@ export const SpawnedByParticipantProvenance = Schema.Struct({
   kind: Schema.Literal("spawned-by"),
   spawnedByParticipantId: ParticipantId,
   source: Schema.Literals(["upstream_lineage", "j5_spawn"]),
-  /** Set when the spawner's thread lives on that linked machine. Never stored or fingerprinted. */
+  /** Set when the spawner's thread lives on that linked machine. Kept out of the replay fingerprint. */
   spawnedByEnvironmentId: Schema.optionalKey(EnvironmentId),
 });
 export type SpawnedByParticipantProvenance = typeof SpawnedByParticipantProvenance.Type;

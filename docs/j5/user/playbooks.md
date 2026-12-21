@@ -82,7 +82,7 @@ steps:
     prompt: Summarize confirmed findings and remaining uncertainty.
 ```
 
-Use `persona:` with a saved persona ID from Settings → Agent Setup to require that persona for the step. The owner or a worker can take the step if its thread runs that persona. If any qualified worker can do the job, describe the skill in the prompt and leave out `persona:`.
+Use `persona:` with a saved persona ID from Settings → Agent Setup to require that persona for the step. The owner or a worker can take the step if its thread runs that persona. A worker on a linked machine can use a model available only there. The persona must still be enabled on the owner's machine. If any qualified worker can do the job, describe the skill in the prompt and leave out `persona:`.
 
 The run can start while a required persona is missing, turned off, or unavailable. Its step waits until the persona is available and a matching agent can take it. Settings identifies required personas that are missing or disabled. When a required persona can run but the owner agent's model or access limits restrict it, starting the run opens one approval in the owner's chat and Inbox on web and desktop. A server Owner can approve the picks for this run. The agent can then launch those saved definitions with their configured models and access.
 
@@ -129,8 +129,8 @@ Each run belongs to one thread. Archiving or deleting that thread cancels its ac
 
 ## Assigning steps
 
-The agent that starts a playbook owns its run and advances the steps. It can name an eligible Peer Agent or a member of a Crew it captains as the holder when starting, moving forward, or going back. That agent receives the current step's saved instructions in its thread. The owner can also assign the current step to someone else or take it back without changing the step. A Crew seat does not automatically own a step.
+The agent that starts a playbook owns its run and advances the steps. When starting, moving forward or going back, it can assign the step to a Peer Agent it started or a member of a Crew it captains. Either can work on a linked machine with Full access and messaging. That agent receives the current step's saved instructions in its thread. The owner can also assign the current step to someone else or take it back without changing the step. A Crew seat does not automatically own a step.
 
-Fleet shows the run beside its owner and names the current holder. “Handing off” means the step notice has not reached that holder yet; the owner can reassign or take back a stuck hand-off. The owner advances after the holder reports back. Archiving a holder does not change the recorded assignment or move the run.
+Fleet shows the run beside its owner and names the current holder. “Handing off” means delivery is still pending. If the other machine is asleep, the owner can retry when it wakes. If the holder was archived or replaced, or the link ends, the owner can see why the handoff is stuck. Ask the owner to take the step back or assign it to someone else. A replacement member never inherits the step automatically.
 
 Unarchiving the owner does not reopen a cancelled run. Archiving only its Crew leaves the run active; the owner can reassign an archived holder or take the step back. Continue after an interruption resumes the same run, step, holder, and saved procedure.

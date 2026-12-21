@@ -62,6 +62,17 @@
       "expect": "run_not_found"
     },
     {
+      "tool": "j5_playbook_holder",
+      "id": "inspect",
+      "label": "A linked Captain checks the holder of a Playbook step",
+      "input": {
+        "threadId": "thread:writer",
+        "crewId": "crew:release",
+        "action": { "kind": "inspect" }
+      },
+      "expect": "success"
+    },
+    {
       "tool": "j5_artifact",
       "id": "list-page",
       "label": "List notes",

@@ -95,6 +95,7 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
   // Exact on purpose: no tool answers the Inbox's worktree cleanup approval; only a person can.
   assert.sameMembers(Object.keys(J5Toolkit.tools), [
     "j5_playbook",
+    "j5_playbook_holder",
     "j5_playbook_run",
     "j5_send_message",
     "j5_persona",
@@ -123,7 +124,7 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
     [
       // A linked server's door, never an agent's, needs no pre-approval.
       ...Object.keys(J5Toolkit.tools)
-        .filter((name) => name !== "j5_crew_seat")
+        .filter((name) => name !== "j5_crew_seat" && name !== "j5_playbook_holder")
         .map((name) => `mcp__t3-code__${name}`),
       ...Object.keys(J5ArtifactToolkit.tools).map((name) => `mcp__t3-code__${name}`),
       "mcp__t3-code__delegate_task",

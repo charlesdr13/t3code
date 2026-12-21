@@ -716,6 +716,7 @@ export const layer: Layer.Layer<
               provenance_kind,
               provenance_participant_id,
               provenance_source,
+              spawner_environment_id,
               placement_parent_id,
               created_event_seq,
               updated_event_seq
@@ -725,6 +726,7 @@ export const layer: Layer.Layer<
               ${provenanceKind},
               ${provenanceParticipantId},
               ${provenanceSource},
+              ${input.provenance.kind === "spawned-by" ? (input.provenance.spawnedByEnvironmentId ?? null) : null},
               ${placementParentId},
               ${seq},
               ${seq}

@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
+  OrchestratorMcpFailure,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -14,6 +16,8 @@ import type { PlaybookDefinition, PlaybookError } from "@t3tools/contracts/j5";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -38,10 +42,18 @@ import { participantIdForThread } from "../a2a/HomeRegistrar.ts";
 import { A2ALedger, layer as ledgerLayer } from "../a2a/LedgerService.ts";
 import { runJ5A2AMigrations } from "../a2a/Migrations.ts";
 import { LedgerProjectId } from "../a2a/contracts.ts";
+import { ServerConfig } from "../../config.ts";
+import { PeerMcpClient } from "../../peer/PeerMcpClient.ts";
+import { PeerLinks } from "../../peer/PeerLinks.ts";
+import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
+import { LinkSessionService } from "../a2a/LinkSessionService.ts";
+import { PeerRegistryService } from "../a2a/PeerRegistryService.ts";
+import { recordPeerRoute } from "../a2a/peerCounterparty.ts";
+import { HolderRequest, serveHolder } from "./holderHost.ts";
 import { makePlaybookCrewRelay } from "./PlaybookCrewRelay.ts";
 import { PlaybookStore } from "./PlaybookStore.ts";
 import { makePlaybookStoreForTests } from "./testFixtures.ts";
-import { seedPlaybookOwners } from "./testFixtures.ts";
+import { seedPersonas, seedPlaybookOwners } from "./testFixtures.ts";
 
 const projectId = LedgerProjectId.make("project:runtime-holders");
 const owner = ThreadId.make("thread:playbook:owner");
@@ -66,6 +78,8 @@ const projection = (id: ThreadId, archived: boolean): OrchestrationV2ThreadProje
   ({
     thread: {
       id,
+      title: id === peer ? "Remote peer" : "Critic",
+      ...(id === crewMember ? { agentPersonaAssignment: { personaId: "critic" } } : {}),
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-sol" },
       archivedAt: archived ? at : null,
       deletedAt: null,
@@ -257,6 +271,275 @@ const TestLayer = Layer.mergeAll(
 );
 const code = (error: PlaybookError) => error.code;
 
+const decodeHolderRequest = Schema.decodeUnknownSync(HolderRequest);
+const linkedFixture = Effect.gen(function* () {
+  const here = EnvironmentId.make("work");
+  const there = EnvironmentId.make("lab");
+  const hostContext = yield* Layer.build(Layer.fresh(TestLayer));
+  const host = yield* fixture.pipe(Effect.provide(hostContext));
+  yield* host.sql`UPDATE j5_a2a_participant_placement SET spawner_environment_id = ${here} WHERE participant_id = ${peerId}`;
+  yield* host.crews.recordHostSeat({
+    threadId: crewMember,
+    participantId: crewId,
+    crewInstanceId: "crew:runtime",
+    crewDisplayName: "Runtime Crew",
+    seatName: "critic",
+    captainEnvironmentId: here,
+    captainParticipantId: ownerId,
+    captainThreadId: owner,
+    roster: [],
+    createdAt: at,
+  });
+  const link = { online: true, full: true, claimedBy: here };
+  const registry = Layer.mock(PeerRegistryService)({
+    selfEnvironmentId: Effect.succeed(here),
+    get: (id) =>
+      Effect.succeed({
+        environmentId: id,
+        label: id,
+        inboundSession: "active",
+        createdAt: at,
+        linkMode: "store",
+        origin: null,
+        credentialExpiresAt: null,
+        lastPolledAt: null,
+        lastError: null,
+        waitingCount: 0,
+        oldestWaitingAt: null,
+        lineAddress: null,
+      } as const),
+  });
+  const services = Layer.mergeAll(
+    Layer.mock(LinkSessionService)({ holderOf: () => Effect.succeed(link.claimedBy) }),
+    Layer.succeed(SqlClient.SqlClient, host.sql),
+    Layer.succeed(ThreadManagementService, host.threads),
+    registry,
+  );
+  const linked = Layer.mergeAll(
+    Layer.mock(PeerMcpClient)({
+      call: (input) => {
+        assert.equal(input.environmentId, there);
+        assert.equal(input.tool, "j5_playbook_holder");
+        if (!link.online)
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "peer_unreachable", message: "Offline" }),
+          );
+        return serveHolder(decodeHolderRequest(input.arguments)).pipe(
+          Effect.provide(services),
+          Effect.provideService(McpInvocationContext, {
+            environmentId: there,
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 1,
+            requestNamespace: "client:link",
+            thread: undefined,
+            client: {
+              sessionId: "link",
+              label: "Work",
+              access: "full-access",
+              linked: true,
+              senderThread: input.sender,
+            },
+          }),
+          Effect.flatMap(Schema.decodeUnknownEffect(input.success)),
+          Effect.orDie,
+        );
+      },
+    }),
+    Layer.mock(PeerLinks)({
+      enabled: Effect.succeed(true),
+      get: () =>
+        Effect.succeedSome({
+          access: link.full ? "full-access" : "read-only",
+          label: "Lab",
+          environmentId: there,
+          urls: [],
+          linkedAt: DateTime.makeUnsafe(at),
+          lastReachedAt: null,
+          lastError: null,
+          expiresAt: DateTime.makeUnsafe("2030-01-01T00:00:00Z"),
+        } as const),
+    }),
+    registry,
+  );
+  const linkedContext = yield* Layer.build(linked);
+  const local = yield* fixture.pipe(Effect.provide(linkedContext));
+  yield* local.sql`DELETE FROM j5_a2a_membership WHERE participant_id IN (${peerId}, ${crewId})`;
+  yield* local.sql`UPDATE j5_agent_crew_member SET host_environment_id = ${there}, host_project_id = ${projectId}
+    WHERE participant_id = ${crewId}`;
+  yield* recordPeerRoute(local.sql, {
+    participantId: peerId,
+    environmentId: there,
+    projectId,
+    recordedAt: at,
+    spawn: { owner: ownerId, name: "Remote peer" },
+  });
+  return { ...local, link, host, here, there };
+});
+
+it.effect("hands off on the host, keeps the holder visible and stops only that thread once", () =>
+  Effect.gen(function* () {
+    const { start, move, store, relay, dispatched, host, link, here, there } = yield* linkedFixture;
+    link.online = false;
+    const run = yield* start("linked", peerId);
+    assert.equal(run.delivery?.state, "pending");
+    assert.include(run.delivery?.reason ?? "", "did not answer");
+    assert.equal((yield* store.activeRunSummaries([owner]))[0]?.holderName, "Remote peer");
+    assert.equal((yield* store.listForThread(owner)).runs[0]?.holderName, "Remote peer");
+    link.online = true;
+    assert.equal((yield* start("linked", peerId)).delivery?.state, "delivered");
+    const next = yield* move(run.runId, "next", "inspect", "linked-seat", crewId);
+    assert.equal(next.delivery?.seat, "critic");
+    assert.equal(next.delivery?.state, "delivered");
+    assert.equal((yield* store.listForThread(owner)).runs[0]?.holderName, "Critic");
+    assert.deepEqual(
+      (yield* host.notices).map((item) => item.threadId),
+      [peer, crewMember],
+    );
+    assert.include((yield* host.notices)[1]!.text, `report back to ${ownerId}`);
+    yield* start("linked", peerId);
+    assert.lengthOf(yield* host.notices, 2);
+    link.claimedBy = there;
+    assert.include((yield* relay.current(owner)).delivery?.reason ?? "", "Full access link");
+    link.claimedBy = here;
+    const cancel = {
+      operation: "cancel",
+      runId: run.runId,
+      client_request_id: "stop-linked",
+    } as const;
+    const ended = yield* relay.mutate(owner, cancel);
+    assert.equal(ended.holderStop?.status, "already_idle");
+    assert.deepEqual((yield* relay.mutate(owner, cancel)).holderStop, ended.holderStop);
+    assert.deepEqual(
+      (yield* Ref.get(host.dispatched))
+        .filter((row) => row.type === "thread.stop")
+        .map((row) => row.threadId),
+      [crewMember],
+    );
+    assert.lengthOf(yield* Ref.get(dispatched), 0);
+  }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+);
+
+it.effect("records an unanswered Stop and never retries it against a later turn", () =>
+  Effect.gen(function* () {
+    const { start, relay, host, link } = yield* linkedFixture;
+    const run = yield* start("remote", peerId);
+    link.online = false;
+    const cancel = {
+      operation: "cancel",
+      runId: run.runId,
+      client_request_id: "lost-stop",
+    } as const;
+    const ended = yield* relay.mutate(owner, cancel);
+    assert.equal(ended.status, "cancelled");
+    assert.equal(ended.holderStop?.status, "failed");
+    assert.include(ended.holderStop?.reason ?? "", "did not answer");
+    link.online = true;
+    assert.deepEqual((yield* relay.mutate(owner, cancel)).holderStop, ended.holderStop);
+    assert.deepEqual(
+      (yield* Ref.get(host.dispatched)).map((row) => row.type),
+      ["message.dispatch"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+);
+
+it.effect(
+  "accepts a matching host-only model but keeps local launch limits and rejects other holders",
+  () =>
+    Effect.gen(function* () {
+      yield* seedPersonas([{ id: "critic", enabled: true, codexModel: "lab-model" }]);
+      const { start, root, move, relay, host, link } = yield* linkedFixture;
+      const path = yield* Path.Path;
+      yield* (yield* FileSystem.FileSystem).writeFileString(
+        path.join(root, ".j5/playbooks/review.yaml"),
+        stringify({
+          ...definition,
+          steps: [
+            { ...definition.steps[0], persona: "critic" },
+            { ...definition.steps[1], persona: "critic" },
+            { ...definition.steps[2], persona: "missing" },
+          ],
+        }),
+      );
+      const run = yield* start("review-in-lab", crewId);
+      assert.deepInclude(run.requiredPersonas?.[0], {
+        status: "unavailable",
+        code: "models_exhausted",
+      });
+      assert.equal(run.delivery?.state, "delivered");
+      assert.equal(
+        code(yield* move(run.runId, "next", "inspect", "wrong-persona", peerId).pipe(Effect.flip)),
+        "required_persona_mismatch",
+      );
+      assert.equal((yield* relay.current(owner)).currentStepId, "inspect");
+      link.online = false;
+      assert.equal(
+        code(
+          yield* move(run.runId, "next", "inspect", "offline-persona", crewId).pipe(Effect.flip),
+        ),
+        "persona_unavailable",
+      );
+      link.online = true;
+      const next = yield* move(run.runId, "next", "inspect", "same-persona", crewId);
+      assert.equal(next.delivery?.state, "delivered");
+      assert.equal(
+        code(yield* move(run.runId, "next", "review", "absent", crewId).pipe(Effect.flip)),
+        "persona_unavailable",
+      );
+      assert.lengthOf(yield* host.notices, 2);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), {
+          prefix: "j5-linked-holder-catalog-",
+        }).pipe(Layer.provideMerge(TestLayer)),
+      ),
+    ),
+);
+
+it.effect("checks linked lineage and does not revive a lost seat or transfer its step", () =>
+  Effect.gen(function* () {
+    const { start, move, relay, link, host, sql, there } = yield* linkedFixture;
+    const run = yield* start("owner");
+    yield* host.sql`UPDATE j5_a2a_participant_placement SET spawner_environment_id = ${there} WHERE participant_id = ${peerId}`;
+    const refused = yield* move(run.runId, "next", "inspect", "wrong-host", peerId).pipe(
+      Effect.flip,
+    );
+    assert.equal(refused.code, "invalid_assignee");
+    assert.equal((yield* relay.current(owner)).currentStepId, "inspect");
+    yield* host.sql`UPDATE j5_a2a_participant_placement SET spawner_environment_id = ${link.claimedBy}, provenance_participant_id = ${foreignId} WHERE participant_id = ${peerId}`;
+    assert.equal(
+      code(yield* move(run.runId, "next", "inspect", "foreign-owner", peerId).pipe(Effect.flip)),
+      "invalid_assignee",
+    );
+    yield* host.sql`UPDATE j5_crew_host_seat SET retired_at = ${at} WHERE participant_id = ${crewId}`;
+    const retired = yield* move(run.runId, "next", "inspect", "retired", crewId).pipe(Effect.flip);
+    assert.equal(retired.code, "invalid_assignee");
+    assert.include(retired.message, "no longer an active member");
+    yield* host.sql`UPDATE j5_crew_host_seat SET retired_at = NULL WHERE participant_id = ${crewId}`;
+    link.online = false;
+    const pending = yield* move(run.runId, "next", "inspect", "to-seat", crewId);
+    assert.equal(pending.delivery?.state, "pending");
+    link.online = true;
+    assert.equal(
+      code(yield* move(run.runId, "next", "inspect", "stale").pipe(Effect.flip)),
+      "step_conflict",
+    );
+    assert.lengthOf(yield* host.notices, 0);
+    link.full = false;
+    assert.include((yield* relay.current(owner)).delivery?.reason ?? "", "Full access");
+    yield* sql`UPDATE j5_agent_crew_member SET host_gone_at = ${at} WHERE participant_id = ${crewId}`;
+    link.full = true;
+    const retry = yield* move(run.runId, "next", "inspect", "to-seat", crewId);
+    assert.equal(retry.delivery?.state, "pending");
+    assert.include(retry.delivery?.reason ?? "", "no longer followed");
+    assert.equal((yield* relay.current(owner)).holderParticipantId, crewId);
+    yield* move(run.runId, "assign", "review", "take-back");
+    yield* move(run.runId, "next", "inspect", "to-seat", crewId);
+    assert.equal((yield* relay.current(owner)).holderParticipantId, ownerId);
+    assert.lengthOf(yield* host.notices, 0);
+  }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+);
+
 it.effect("keeps an unassigned run with the owner and moves without a Crew", () =>
   Effect.gen(function* () {
     const { start, move, notices, relay } = yield* fixture;
@@ -341,6 +624,7 @@ it.effect("assign replaces an archived pending target and old retries cannot rev
     yield* Ref.set(fault, true);
     const run = yield* start("start-peer", peerId);
     assert.equal(run.delivery?.state, "pending");
+    assert.include(run.delivery?.reason ?? "", "notice");
     assert.equal((yield* relay.current(owner, run.runId)).delivery?.state, "pending");
     const blocked = yield* move(run.runId, "next", "inspect", "next-1").pipe(Effect.flip);
     assert.equal(code(blocked), "delivery_pending");
@@ -362,6 +646,45 @@ it.effect("assign replaces an archived pending target and old retries cannot rev
     assert.lengthOf(yield* notices, 0);
     const next = yield* move(run.runId, "next", "inspect", "next-2", crewId);
     assert.equal(next.delivery?.state, "delivered");
+  }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+);
+
+it.effect("a replaced seat cannot receive a pending step or requalify as its Captain's Peer", () =>
+  Effect.gen(function* () {
+    const { start, crews, fault, move, notices, sql, relay } = yield* fixture;
+    yield* sql`INSERT INTO j5_a2a_participant_placement
+      (project_id, participant_id, provenance_kind, provenance_participant_id,
+        provenance_source, placement_parent_id, created_event_seq, updated_event_seq)
+      VALUES (${projectId}, ${crewId}, 'spawned-by', ${ownerId}, 'j5_spawn', ${ownerId}, 1, 1)`;
+    yield* Ref.set(fault, true);
+    const run = yield* start("start-critic", crewId);
+    yield* crews.replaceMember("crew:runtime", {
+      seatName: "critic",
+      participantId: crewId,
+      member: {
+        seatName: "critic",
+        agentId: null,
+        participantId: foreignId,
+        threadId: foreign,
+        reason: null,
+      },
+      replacedAt: at,
+    });
+    yield* Ref.set(fault, false);
+    const retry = yield* start("start-critic", crewId);
+    assert.equal(retry.delivery?.state, "pending");
+    assert.include(retry.delivery?.reason ?? "", "replaced");
+    assert.equal((yield* relay.current(owner)).holderParticipantId, crewId);
+    assert.lengthOf(yield* notices, 0);
+    assert.equal(
+      code(yield* move(run.runId, "assign", "inspect", "old", crewId).pipe(Effect.flip)),
+      "invalid_assignee",
+    );
+    yield* move(run.runId, "assign", "inspect", "new", foreignId);
+    assert.deepStrictEqual(
+      (yield* notices).map((row) => row.threadId),
+      [foreign],
+    );
   }).pipe(Effect.scoped, Effect.provide(TestLayer)),
 );
 
@@ -843,6 +1166,7 @@ it.effect("keeps a Crew's run active with an archived holder until the owner tak
     const current = yield* relay.current(owner, run.runId);
     assert.equal(current.status, "active");
     assert.isTrue(current.delivery?.holderArchived);
+    assert.include(current.delivery?.reason ?? "", "archived");
     assert.equal(current.holderThreadId, crewMember);
     const taken = yield* move(run.runId, "assign", "inspect", "take-back");
     assert.equal(taken.currentStepId, "inspect");

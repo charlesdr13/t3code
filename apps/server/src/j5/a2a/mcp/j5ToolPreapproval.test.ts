@@ -42,7 +42,9 @@ it("names exactly the J5 verbs plus the artifact, Subagent and interrupt verbs",
     [...J5_PREAPPROVED_TOOLS],
     [
       // A linked server's door: no agent is offered it or can call it, so none needs it pre-approved.
-      ...Object.keys(J5Toolkit.tools).filter((name) => name !== "j5_crew_seat"),
+      ...Object.keys(J5Toolkit.tools).filter(
+        (name) => name !== "j5_crew_seat" && name !== "j5_playbook_holder",
+      ),
       "j5_artifact",
       // Refused members are told to use delegate_task; it must not then be refused by the sandbox.
       "delegate_task",

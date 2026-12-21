@@ -647,6 +647,10 @@ const spawnOnPeer = Effect.fn("j5.a2a.spawnOnPeer")(function* (
     participantId: result.participant_id,
     environmentId,
     projectId: result.project_id,
+    spawn: {
+      owner: result.placement.provenance.spawned_by_participant_id,
+      name: spawnTitle(input.title),
+    },
     recordedAt: DateTime.formatIso(yield* DateTime.now),
   }).pipe(
     Effect.mapError((error) =>

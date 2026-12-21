@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { type ExchangeId, type ParticipantId, LedgerProjectId } from "./contracts.ts";
@@ -55,6 +56,15 @@ export const findPeerCounterparty = Effect.fn("j5.a2a.peerCounterparty")(functio
   return inbound[0] === undefined ? null : toCounterparty(inbound[0]);
 });
 
+const encodeSpawn = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      owner: Schema.String,
+      name: Schema.String,
+    }),
+  ),
+);
+
 /** Records where a participant on a peer server lives, before any message has crossed. */
 export const recordPeerRoute = Effect.fn("j5.a2a.recordPeerRoute")(function* (
   sql: SqlClient.SqlClient,
@@ -63,15 +73,21 @@ export const recordPeerRoute = Effect.fn("j5.a2a.recordPeerRoute")(function* (
     readonly environmentId: string;
     readonly projectId: LedgerProjectId;
     readonly recordedAt: string;
+    readonly spawn?: {
+      readonly owner: string;
+      readonly name: string;
+    };
   },
 ) {
   yield* sql`
-    INSERT INTO j5_a2a_peer_route (participant_id, environment_id, project_id, recorded_at)
-    VALUES (${input.participantId}, ${input.environmentId}, ${input.projectId}, ${input.recordedAt})
+    INSERT INTO j5_a2a_peer_route (participant_id, environment_id, project_id, recorded_at, spawn_json)
+    VALUES (${input.participantId}, ${input.environmentId}, ${input.projectId}, ${input.recordedAt}, ${input.spawn ? encodeSpawn(input.spawn) : null})
     ON CONFLICT (participant_id) DO UPDATE SET
       environment_id = excluded.environment_id,
       project_id = excluded.project_id,
-      recorded_at = excluded.recorded_at
+      recorded_at = excluded.recorded_at,
+      spawn_json = CASE WHEN excluded.environment_id = environment_id
+        THEN coalesce(excluded.spawn_json, spawn_json) ELSE excluded.spawn_json END
   `;
 });
 

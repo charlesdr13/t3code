@@ -1835,7 +1835,7 @@ it.effect("projects a compact active run for its owner without prompt bodies", (
         total: 3,
         stepId: "research",
         stepTitle: "Step research",
-        holderParticipantId: run.holderParticipantId,
+        holderParticipantId: run.holderParticipantId ?? null,
         state: "captain",
       },
     ]);
