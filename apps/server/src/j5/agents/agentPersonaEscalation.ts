@@ -84,7 +84,7 @@ export const personaBlockText = (block: {
 }) =>
   [
     `[${block.code}] ${block.detail}`,
-    "Never recreate a blocked persona as a custom worker to get around this.",
+    "Never recreate a blocked persona as a custom worker or plain child to get around this.",
     block.escalationId === null
       ? "Tell the person directly."
       : [

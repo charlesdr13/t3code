@@ -21,6 +21,11 @@ import { PlaybookStore } from "../../../src/j5/playbooks/PlaybookStore.ts";
 import { PlaybookCrewRelay } from "../../../src/j5/playbooks/PlaybookCrewRelay.ts";
 import { runJ5A2AMigrations } from "../../../src/j5/a2a/Migrations.ts";
 import { makePlaybookStoreForTests } from "../../../src/j5/playbooks/testFixtures.ts";
+import { stringify as toYaml } from "yaml";
+import { BUILT_IN_AGENT_PERSONAS } from "../../../src/j5/agents/agentPersonas.ts";
+import { AgentPersonaDrafts } from "../../../src/j5/agents/agentPersonaDrafts.ts";
+import { A2AHomeNotFoundError, A2AHomeRegistrar } from "../../../src/j5/a2a/HomeRegistrar.ts";
+import { ProviderRegistry } from "../../../src/provider/ProviderRegistry.ts";
 
 const files = new Map([
   ["notes/brief.md", "Draft a short summary."],
@@ -81,6 +86,16 @@ steps:
 `,
     );
     const { stateDir } = yield* ServerConfig;
+    yield* fs.makeDirectory(path.join(stateDir, "personas"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(stateDir, "personas", "release-writer.yaml"),
+      toYaml({
+        ...BUILT_IN_AGENT_PERSONAS.scout,
+        id: "release-writer",
+        displayName: "Release Writer",
+        description: "Drafts release notes for a sample project.",
+      }),
+    );
     // Runs live in J5's ledger tables.
     yield* runJ5A2AMigrations();
     const store = yield* makePlaybookStoreForTests;
@@ -93,6 +108,20 @@ steps:
     const services = Layer.mergeAll(
       threads,
       Layer.succeed(PlaybookStore, store),
+      Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(A2AHomeRegistrar)({
+        getHomeForThread: (threadId) => Effect.fail(new A2AHomeNotFoundError({ threadId })),
+      }),
+      // The draft store's own checks are its tests'; the viewer shows the result's shape.
+      Layer.mock(AgentPersonaDrafts)({
+        propose: () =>
+          Effect.succeed({
+            draftId: "persona-draft-1",
+            summary:
+              'Edit persona release-writer:\n- Description: "Drafts release notes, briefly."',
+            warnings: [],
+          }),
+      }),
       Layer.mock(PlaybookCrewRelay)({ current: (owner, runId) => store.current(owner, runId) }),
       artifactService.layer.pipe(Layer.provide(Layer.merge(artifacts, threads))),
     );
@@ -101,15 +130,7 @@ steps:
       const registered = registry.get(tool);
       // checkCoverage reports stale examples alongside any missing cases.
       if (!registered) continue;
-      if (
-        ![
-          "j5_playbook",
-          "j5_playbook_run",
-          "j5_list_artifacts",
-          "j5_read_artifact",
-          "j5_write_artifact",
-        ].includes(tool)
-      ) {
+      if (!["j5_playbook", "j5_playbook_run", "j5_artifact", "j5_persona"].includes(tool)) {
         throw Error(`${tool}/${id} needs a seeded handler fixture in record.mjs`);
       }
       const dependencies = Layer.mergeAll(

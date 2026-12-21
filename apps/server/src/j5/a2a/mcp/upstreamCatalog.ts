@@ -126,12 +126,4 @@ export const J5WorkflowToolkit = Toolkit.make(
 );
 
 // Artifact verbs are J5-owned even though their original toolkit lives in the MCP tree.
-export const J5ArtifactToolkit = Toolkit.make(
-  ArtifactToolkit.tools.j5_list_artifacts
-    .annotate(Tool.Destructive, false)
-    .annotate(Tool.OpenWorld, false),
-  ArtifactToolkit.tools.j5_read_artifact
-    .annotate(Tool.Destructive, false)
-    .annotate(Tool.OpenWorld, false),
-  ArtifactToolkit.tools.j5_write_artifact,
-);
+export const J5ArtifactToolkit = Toolkit.make(ArtifactToolkit.tools.j5_artifact);

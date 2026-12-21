@@ -253,7 +253,7 @@ const prepareSpawnPersona = Effect.fn("j5.a2a.mcp.prepareSpawnPersona")(function
         return stateError(
           state,
           selected === undefined
-            ? "Fix the request and retry j5_spawn_agent, or choose another persona from j5_list_personas."
+            ? "Fix the request and retry j5_spawn_agent, or choose another persona from j5_persona list."
             : "Call orchestrator_capabilities, then retry j5_spawn_agent with a provider, model, and reasoning from that persona's ordered model entries, or omit them to let the server choose.",
         );
       return new J5PersonaBlockedError({
@@ -265,7 +265,7 @@ const prepareSpawnPersona = Effect.fn("j5.a2a.mcp.prepareSpawnPersona")(function
             : "Or run the work on your own machine."
           : error.constraint !== null && "approvedLevel" in pick.caller
             ? "Or retry with a persona within that level, or sign in again and have the person approve a higher one."
-            : `Or choose another persona from j5_list_personas that fits the work, or ask the person to pick this one themselves with @persona:${input.persona}.`,
+            : `Or choose another persona from j5_persona list that fits the work, or ask the person to pick this one themselves with @persona:${input.persona}.`,
       });
     }),
   );
@@ -524,7 +524,7 @@ const spawnOnPeer = Effect.fn("j5.a2a.spawnOnPeer")(function* (
               : new J5PersonaBlockedError({
                   code: error.code,
                   state,
-                  nextCommand: `Or choose another persona from j5_list_personas that fits the work, or ask the person to pick this one themselves with @persona:${input.persona}.`,
+                  nextCommand: `Or choose another persona from j5_persona list that fits the work, or ask the person to pick this one themselves with @persona:${input.persona}.`,
                 });
           }),
         );

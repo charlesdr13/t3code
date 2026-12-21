@@ -152,11 +152,13 @@ export const formatSilenceNoticeEnvelope = (input: {
 /** Told to a sender whose message will wait behind the receiver's running turn. */
 export const formatReceiverBacklogNotice = (input: {
   readonly receiverId: ParticipantId;
+  readonly threadId: string;
   readonly waiting: number;
   readonly fromYou: number;
 }): string =>
   render(config.receiverBacklogNotice, {
     receiverId: input.receiverId,
+    threadId: input.threadId,
     waiting: String(input.waiting),
     fromYou: String(input.fromYou),
   });

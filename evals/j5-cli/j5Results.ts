@@ -17,8 +17,11 @@ import * as Schema from "effect/Schema";
 
 import { stateError } from "../../apps/server/src/j5/a2a/AgentCaller.ts";
 import { ArchiveCrewConfirmationRequiredError } from "../../apps/server/src/j5/a2a/ArchiveCrewService.ts";
-import type { ExchangeId } from "../../apps/server/src/j5/a2a/contracts.ts";
-import { formatAskWithdrawInstruction } from "../../apps/server/src/j5/a2a/EnvelopeFormatter.ts";
+import type { ExchangeId, ParticipantId } from "../../apps/server/src/j5/a2a/contracts.ts";
+import {
+  formatAskWithdrawInstruction,
+  formatReceiverBacklogNotice,
+} from "../../apps/server/src/j5/a2a/EnvelopeFormatter.ts";
 import { J5ArchiveCrewMemberFacts } from "../../apps/server/src/j5/a2a/mcp/tools.ts";
 import {
   A2AHumanAskOrReplyRequiredError,
@@ -26,6 +29,7 @@ import {
   A2AParticipantNotFoundError,
   A2AUrgencyRequiredError,
 } from "../../apps/server/src/j5/a2a/SendService.ts";
+import { personaDraftNext } from "../../apps/server/src/j5/agents/agentPersonaDrafts.ts";
 import { playbookError } from "../../apps/server/src/j5/playbooks/definition.ts";
 import { PlaybookError, PlaybookStepResponse } from "@t3tools/contracts/j5";
 import { runGuidance } from "../../apps/server/src/j5/playbooks/runGuidance.ts";
@@ -42,6 +46,29 @@ const linkTo = (threadId: string) =>
   formatThreadLink({ environmentId: EVAL_ENVIRONMENT_ID, threadId: ThreadId.make(threadId) });
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** J5's action tools, which cases mock and grade per action as `<tool>.<action>`. */
+const J5_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "j5_playbook",
+  "j5_playbook_run",
+  "j5_persona",
+  "j5_artifact",
+]);
+
+/** A call's name in a case: `j5_persona.list` for an action tool, else the tool's own name. */
+export const j5CallName = (tool: string, input: unknown): string =>
+  J5_ACTION_TOOLS.has(tool) && isRecord(input) && typeof input.action === "string"
+    ? `${tool}.${input.action}`
+    : tool;
+
+/** A mocked draft with the `next` step J5's server adds to every one. */
+export const j5PersonaDraftNext = (name: string, value: unknown): unknown =>
+  name === "j5_persona.propose" &&
+  isRecord(value) &&
+  typeof value.draft_id === "string" &&
+  !("next" in value)
+    ? { ...value, next: personaDraftNext(value.draft_id) }
+    : value;
 
 /**
  * J5's refusal of a call it would refuse whatever the case mocks, or undefined: attachments reach
@@ -69,16 +96,25 @@ export const j5Refusal = (
   return undefined;
 };
 
+/** A busy receiver's backlog behind its running turn, which the send result's notice measures. */
+export type QueuedBehind = {
+  readonly threadId: string;
+  readonly waiting: number;
+  readonly fromYou: number;
+};
+
 /**
  * j5_send_message's result. A new ask to a person carries the server's withdraw instruction,
- * which is often the only place an agent reads about j5_clear_own_ask. J5 adds a `note` only for
- * a peer server that is offline, which no case has.
+ * which is often the only place an agent reads about j5_clear_own_ask, and a message that waits
+ * behind a busy receiver's turn carries the deliveryNotice that names t3_queue. J5 adds a `note`
+ * only for a peer server that is offline, which no case has.
  */
 export const sendResult = (input: {
   readonly seq: number;
   readonly to: string;
   readonly exchangeId: string | null;
   readonly newAsk: boolean;
+  readonly queued?: QueuedBehind | undefined;
 }) => ({
   messageId: `message-${input.seq}`,
   exchangeId: input.exchangeId,
@@ -92,6 +128,14 @@ export const sendResult = (input: {
         }),
       }
     : {}),
+  ...(input.queued === undefined
+    ? {}
+    : {
+        deliveryNotice: formatReceiverBacklogNotice({
+          receiverId: input.to as ParticipantId,
+          ...input.queued,
+        }),
+      }),
 });
 
 const MODIFIED_AT = "2026-01-01T12:00:00.000Z";
@@ -99,8 +143,8 @@ const decodeArtifactListInput = Schema.decodeUnknownResult(ArtifactListInput);
 const byteLength = (text: string) => new TextEncoder().encode(text).byteLength;
 
 /**
- * J5's artifact store when the case's world gives `artifacts` (path to content): a read of any
- * other path fails as J5's does. J5's tools drop a leading `artifacts/`, and so does this.
+ * J5's artifact store when the case's world gives `artifacts` (path to content): j5_artifact's
+ * list and read answer from it, and a read of any other path fails as J5's does. J5's tools drop a leading `artifacts/`, and so does this.
  */
 export const j5Artifacts = (
   sample: Sample,
@@ -108,8 +152,8 @@ export const j5Artifacts = (
   input: Readonly<Record<string, unknown>>,
 ): { readonly value: unknown; readonly isError: boolean } | undefined => {
   const store = sample.testCase.setup.world?.artifacts;
-  if (!isRecord(store)) return undefined;
-  if (name === "j5_list_artifacts") {
+  if (name !== "j5_artifact" || !isRecord(store)) return undefined;
+  if (input.action === "list") {
     // Paged in path order as ArtifactMcpService.list pages it, after the tool's own decode.
     const decoded = decodeArtifactListInput(input);
     if (decoded._tag === "Failure") return { value: decoded.failure.message, isError: true };
@@ -132,7 +176,7 @@ export const j5Artifacts = (
     };
     return { value: page, isError: false };
   }
-  if (name !== "j5_read_artifact") return undefined;
+  if (input.action !== "read") return undefined;
   const path = String(input.path).replace(/^artifacts\//, "");
   const content = store[path];
   return typeof content === "string"
@@ -264,15 +308,6 @@ const MockedPlaybookError = Schema.Struct({
 });
 const decodeMockedPlaybookError = Schema.decodeUnknownSync(MockedPlaybookError);
 
-/** J5's action tools, which cases mock and grade per action as `<tool>.<action>`. */
-const J5_ACTION_TOOLS: ReadonlySet<string> = new Set(["j5_playbook", "j5_playbook_run"]);
-
-/** A call's name in a case: `j5_playbook.start` for an action tool, else the tool's own name. */
-export const j5CallName = (tool: string, input: unknown): string =>
-  J5_ACTION_TOOLS.has(tool) && isRecord(input) && typeof input.action === "string"
-    ? `${tool}.${input.action}`
-    : tool;
-
 const isPlaybookTool = (name: string) => name === "j5_playbook" || name === "j5_playbook_run";
 
 const decodePlaybookInput = new Map<string, (input: unknown) => Exit.Exit<unknown, unknown>>(
@@ -400,13 +435,29 @@ export const j5PlaybookAssigneeRefusal = (
   return { value: encodePlaybookError(playbookError("invalid_assignee", message)), isError: true };
 };
 
+/**
+ * A receiver whose thread has a queue in the case's world is mid-turn, so a send waits behind it as
+ * J5's receiver backlog reads it: its queue's messages plus this one, those with a `body` and this
+ * one from the sender.
+ */
+const queuedBehind = (sample: Sample, to: string): QueuedBehind | undefined => {
+  const receiver = listedParticipants(sample).find(({ participant_id }) => participant_id === to);
+  const threadId = receiver?.thread_id;
+  const queues = sample.testCase.setup.world?.queues;
+  if (typeof threadId !== "string" || !isRecord(queues)) return undefined;
+  const queue = queues[threadId];
+  if (!Array.isArray(queue)) return undefined;
+  const fromYou = queue.filter((item) => isRecord(item) && item.body !== undefined).length + 1;
+  return { threadId, waiting: queue.length + 1, fromYou };
+};
+
 /** J5's result for one of its own tools, or undefined for a tool this file does not cover. */
 export const j5Default = (
   sample: Sample,
   name: string,
   input: Readonly<Record<string, unknown>>,
 ): unknown => {
-  switch (name) {
+  switch (j5CallName(name, input)) {
     case "j5_spawn_agent": {
       const n = sample.nextTask++;
       const id = `participant-${n}`;
@@ -438,6 +489,7 @@ export const j5Default = (
       const expectReply = input.expect_reply === true;
       return sendResult({
         seq: n,
+        queued: queuedBehind(sample, String(input.to)),
         to: String(input.to),
         exchangeId: expectReply ? `exchange-${n}` : null,
         // The server drops the withdraw hint from an ask that carries an escalation or a draft.
@@ -459,7 +511,7 @@ export const j5Default = (
         unread_peer_count: 0,
       };
     }
-    case "j5_write_artifact": {
+    case "j5_artifact.write": {
       const path = String(input.path).replace(/^artifacts\//, "");
       return {
         artifact: {
@@ -470,8 +522,13 @@ export const j5Default = (
         logicalPath: `artifacts/${path}`,
       };
     }
-    case "j5_list_personas":
+    case "j5_persona.list":
       return { diagnostics: [], personas: [] };
+    case "j5_persona.propose": {
+      const draftId = `draft-${sample.nextTask++}`;
+      const summary = `${input.mode === "edit" ? "Edit" : "New"} persona ${String(input.persona_id)}.`;
+      return { draft_id: draftId, summary, warnings: [], next: personaDraftNext(draftId) };
+    }
     case "j5_propose_crew":
     case "j5_request_crew_member":
       return {

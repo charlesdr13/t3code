@@ -2,6 +2,7 @@ import {
   LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS,
   PREVIOUS_PLAYBOOK_AUTHOR_INSTRUCTIONS,
   CHECKPOINT_PLAYBOOK_AUTHOR_INSTRUCTIONS,
+  ACTION_TOOLS_PLAYBOOK_AUTHOR_INSTRUCTIONS,
 } from "./playbookAuthorLegacy.ts";
 import type { AgentPersonaEditInput } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -145,6 +146,7 @@ describe("saved Playbook Author instructions", () => {
     { version: "workspace", original: LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
     { version: "library", original: PREVIOUS_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
     { version: "checkpoint", original: CHECKPOINT_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
+    { version: "action tools", original: ACTION_TOOLS_PLAYBOOK_AUTHOR_INSTRUCTIONS, stock: true },
     {
       version: "custom",
       original: `${LEGACY_PLAYBOOK_AUTHOR_INSTRUCTIONS}\nMy custom rule.`,
@@ -205,6 +207,7 @@ describe("saved Playbook Author instructions", () => {
         displayName: author.displayName,
         modelRoute,
       });
+    if (stock) expect(edits[0]?.instructions).toContain("call j5_persona with action list");
     else expect(instructions).toBe(original);
   });
 });

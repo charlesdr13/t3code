@@ -142,7 +142,7 @@ export const J5SendMessageInput = Schema.Struct({
     Schema.NullOr(
       Schema.String.check(Schema.isNonEmpty()).annotate({
         description:
-          "Only on an ask to a person about a persona draft: the draft_id from j5_propose_persona (yours, or as a Captain, your Crew member's). The server adds the draft's summary and any warnings to the ask, and an Owner can save it with Save persona. It goes on a new ask, never together with escalation_id. While an ask carrying it is open, follow up on that ask with regarding instead: an id already on that ask is ignored, and on a follow-up to any other ask it is refused.",
+          "Only on an ask to a person about a persona draft: the draft_id from j5_persona propose (yours, or as a Captain, your Crew member's). The server adds the draft's summary and any warnings to the ask, and an Owner can save it with Save persona. It goes on a new ask, never together with escalation_id. While an ask carrying it is open, follow up on that ask with regarding instead: an id already on that ask is ignored, and on a follow-up to any other ask it is refused.",
       }),
     ),
   ),
@@ -363,13 +363,13 @@ export const J5SpawnAgentInput = Schema.Struct({
   ),
   persona: Schema.optional(AgentPersonaId).annotate({
     description:
-      "Persona id from j5_list_personas. The spawn runs with that persona's instructions and access level. Omit provider, model, and reasoning to let the server choose from the persona's ordered entries; set them only to pin one of those entries.",
+      "Persona id from j5_persona list. The spawn runs with that persona's instructions and access level. Omit provider, model, and reasoning to let the server choose from the persona's ordered entries; set them only to pin one of those entries.",
   }),
   allow_once: Schema.optional(AllowOnceInput),
   author_threads: Schema.optional(
     Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(32)).annotate({
       description:
-        "Only for a persona that j5_list_personas marks independent_reviewer: the threads whose work it reviews. Omit when that is your own work and your delegate_task subagents'. The server prefers a model none of them ran on.",
+        "Only for a persona that j5_persona list marks independent_reviewer: the threads whose work it reviews. Omit when that is your own work and your delegate_task subagents'. The server prefers a model none of them ran on.",
     }),
   ),
   provider: Schema.optional(
@@ -407,8 +407,9 @@ export const J5SpawnAgentInput = Schema.Struct({
 });
 export type J5SpawnAgentInput = typeof J5SpawnAgentInput.Type;
 
-export const J5ReadPersonaInput = Schema.Struct({
-  persona_id: AgentPersonaId.annotate({ description: "Persona id from j5_list_personas." }),
+const PersonaIdInput = AgentPersonaId.annotate({
+  description:
+    "A persona id. For propose create, the new one (lowercase letters, digits and hyphens); an edit never changes it.",
 });
 
 export const J5ReadPersonaResult = Schema.Struct({
@@ -424,24 +425,17 @@ export const J5ReadPersonaResult = Schema.Struct({
 const DraftText = (description: string) =>
   Schema.optional(Schema.String.check(Schema.isNonEmpty()).annotate({ description }));
 
-export const J5ProposePersonaInput = Schema.Struct({
-  mode: Schema.Literals(["create", "edit"]).annotate({
-    description:
-      "create: a new persona, with every field below. edit: a persona you read with j5_read_persona, with expected_digest and only the fields that change.",
-  }),
-  persona_id: AgentPersonaId.annotate({
-    description:
-      "The new persona's id (lowercase letters, digits and hyphens), or the id of the one you edit; an edit never changes it.",
-  }),
-  expected_digest: DraftText("Edit only: the digest j5_read_persona returned."),
+const J5ProposePersonaFields = {
+  mode: Schema.Literals(["create", "edit"]),
+  persona_id: PersonaIdInput,
+  expected_digest: DraftText("Edit only: the digest read returned."),
   display_name: DraftText("Name shown in Settings and rosters."),
   description: DraftText("One line on what the persona is for."),
   instructions: DraftText("The persona's full instructions."),
   access: Schema.optional(AgentPersonaAccess),
   models: Schema.optional(
     Schema.Array(AgentPersonaLeveledModelEntry).annotate({
-      description:
-        "The ordered model entries, in the form j5_read_persona's modelRoute uses; the first that can run is used.",
+      description: "Ordered model entries, as read's modelRoute; the first that can run is used.",
     }),
   ),
   independent_reviewer: Schema.optional(
@@ -449,12 +443,25 @@ export const J5ProposePersonaInput = Schema.Struct({
       description: "A reviewer that prefers a model that didn't write the work it reviews.",
     }),
   ),
-});
+};
+export type J5ProposePersonaInput = Schema.Struct.Type<typeof J5ProposePersonaFields>;
+
+const personaAction = <const A extends string>(literal: A) => ({ action: Schema.Literal(literal) });
+
+/** One branch per action; the advertised schema merges them, and decoding keeps each one's fields. */
+export const J5PersonaInput = Schema.Union([
+  Schema.Struct(personaAction("list")),
+  Schema.Struct({ ...personaAction("read"), persona_id: PersonaIdInput }),
+  Schema.Struct({ ...personaAction("propose"), ...J5ProposePersonaFields }),
+]);
+export type J5PersonaInput = typeof J5PersonaInput.Type;
 
 export const J5ProposePersonaResult = Schema.Struct({
   draft_id: Schema.String,
   summary: Schema.String,
   warnings: Schema.Array(Schema.String),
+  /** How the draft gets saved: an ask to the person carrying it. */
+  next: Schema.String,
 });
 
 export const J5ListAgentsResult = Schema.Struct({
@@ -490,7 +497,7 @@ const CrewReason = NonEmptyString.check(Schema.isMaxLength(CREW_REASON_MAX_CHARS
 const CrewText = NonEmptyString.check(Schema.isMaxLength(CREW_TEXT_MAX_CHARS));
 const CrewSeatPersona = AgentPersonaId.annotate({
   description:
-    "Persona id from j5_list_personas. Omit for a custom seat with required instructions and optional model_selection/runtime_mode overrides; an omitted model_selection inherits the Captain's and an omitted runtime_mode is full-access on a roster the user approves and the Captain's own access otherwise. Saved personas are proposed with their own configuration; the human may edit their runtime before approval.",
+    "Persona id from j5_persona list. Omit for a custom seat with required instructions and optional model_selection/runtime_mode overrides; an omitted model_selection inherits the Captain's and an omitted runtime_mode is full-access on a roster the user approves and the Captain's own access otherwise. Saved personas are proposed with their own configuration; the human may edit their runtime before approval.",
 });
 
 const CrewSeatModelSelection = Schema.toType(ModelSelection).annotate({
@@ -505,7 +512,7 @@ const CrewSeatReviews = Schema.Array(CrewSeatName)
   .check(Schema.isMinLength(1), Schema.isMaxLength(CREW_SEAT_CAP))
   .annotate({
     description:
-      "Only for a persona that j5_list_personas marks independent_reviewer: the seats (or, for an addition, the members) whose work it reviews. Omit to review every seat and member that is not a reviewer itself. The server prefers a model none of them runs on.",
+      "Only for a persona that j5_persona list marks independent_reviewer: the seats (or, for an addition, the members) whose work it reviews. Omit to review every seat and member that is not a reviewer itself. The server prefers a model none of them runs on.",
   });
 const CrewSeatReplaces = CrewSeatName.annotate({
   description:
@@ -680,26 +687,20 @@ export const J5ArchiveCrewFailure = Schema.Struct({
 export type J5ArchiveCrewFailure = typeof J5ArchiveCrewFailure.Type;
 
 export const J5_SPAWN_AGENT_DESCRIPTION =
-  "Use this when the user explicitly asks for a Peer Agent or a standalone agent they will talk to, or when an outside agent or a skill you are following names it. When nobody asked for one, it is not a way to get help with your own work: create a subagent (your native Subagent tool, or delegate_task) or put members on a Crew (j5_propose_crew). Spawn a Peer Agent: a full-citizen teammate with its own top-level thread, starting on your brief as its first turn. It joins your project unless you name another with project_id or set scratch for none, and records you as its immutable spawner; in your own project it is placed under you. It is addressable the moment this returns. To start it on another J5 machine, set environment_id to one from t3_environment_links and name a project there with project_id (t3_project_list with that environmentId) or set scratch; it needs a Full access link and peering, that machine's rules and models apply, and the result names its server. In your brief, tell the new agent what it should do first and whether it should reply to you. Without a persona, choose provider and model for the work in the brief, and reasoning if the model has a reasoning option; see orchestrator_capabilities for what's available. To run a persona from j5_list_personas, set `persona` to its id: the spawn gets that persona's instructions and access level, and the server chooses from its ordered model entries when you omit provider, model, and reasoning; set them only to pin one of those entries. For a persona marked independent_reviewer, leave the model out so the server can prefer one that didn't write the work, and name the threads it reviews in author_threads when that is not your own work. A persona the user named with @persona:ID in the message that started this turn runs as saved; one you pick yourself must be within the access you run with, on an entry the project's Models for custom members checks. " +
+  "Use this when the user explicitly asks for a Peer Agent or a standalone agent they will talk to, or when an outside agent or a skill you are following names it. When nobody asked for one, it is not a way to get help with your own work: create a subagent (your native Subagent tool, or delegate_task) or put members on a Crew (j5_propose_crew). Spawn a Peer Agent: a full-citizen teammate with its own top-level thread, starting on your brief as its first turn. It joins your project unless you name another with project_id or set scratch for none, and records you as its immutable spawner; in your own project it is placed under you. It is addressable the moment this returns. To start it on another J5 machine, set environment_id to one from t3_environment_links and name a project there with project_id (t3_project_list with that environmentId) or set scratch; it needs a Full access link and peering, that machine's rules and models apply, and the result names its server. In your brief, tell the new agent what it should do first and whether it should reply to you. Without a persona, choose provider and model for the work in the brief, and reasoning if the model has a reasoning option; see orchestrator_capabilities for what's available. To run a persona from j5_persona list, set `persona` to its id: the spawn gets that persona's instructions and access level, and the server chooses from its ordered model entries when you omit provider, model, and reasoning; set them only to pin one of those entries. For a persona marked independent_reviewer, leave the model out so the server can prefer one that didn't write the work, and name the threads it reviews in author_threads when that is not your own work. A persona the user named with @persona:ID in the message that started this turn runs as saved; one you pick yourself must be within the access you run with, on an entry the project's Models for custom members checks. " +
   BLOCKED_PERSONA_TOOL_TEXT +
   " Without a persona it runs in your permission and interaction modes, or in narrower ones you set with runtime_mode and interaction_mode. Without a persona its model and reasoning level must be ones the project's Models for custom members lists allow; an ineligible one is refused with the eligible ones. Attach files to the brief with attachments. Choose its workspace every time (see the workspace field). A new worktree is prepared after this returns, and the agent begins once it is bound, possibly while the project's setup script is still running; if preparing it fails, the agent's thread shows why, and it is not retried. Reuse client_request_id to retry the same spawn safely; reusing it with any change to the request is refused, so use a fresh one for new work.";
 
-const J5_LIST_AGENTS_DESCRIPTION =
-  "List the personas in this environment: id, purpose, access level, whether each can start now, and its ordered entries (provider instance, model, options, rejection codes) with the selected entry index. Legacy entries also report the effective instance when available. Read this before choosing a persona for delegate_task, a crew roster, or j5_spawn_agent so the choice fits the task and the user's budget. independent_reviewer marks a reviewer that prefers a model that didn't write the work it reviews. Read-only.";
-
-const J5_READ_PERSONA_DESCRIPTION =
-  "Read one persona's full definition before drafting an edit: its YAML (the same as Settings' Export YAML), the digest an edit through j5_propose_persona needs, where it comes from (a team folder, or this server's own library), whether it overrides a folder persona, and whether it is turned off. Read-only.";
-
-const J5_PROPOSE_PERSONA_DESCRIPTION =
-  "Draft a persona for an Owner of this server to save: a new one (mode create, every field) or an edit of one you read with j5_read_persona (mode edit, its expected_digest, and only the fields that change; the id stays fixed). It covers what Settings → Agent Setup edits: name, description, instructions, access, ordered models and the independent-reviewer flag. The server checks the draft as Settings does and returns a draft_id, the summary the person will see, and any warnings. It saves nothing. To save it, ask the person with j5_send_message (expect_reply=true, persona_draft_id): an Owner saves it with a Save persona button on that ask, and a typed reply asks for changes, which you draft again. A Crew member sends the draft_id to its Captain, who asks. The library belongs to the server, so a saved persona is what everyone on it runs. An edit of a team (folder) persona saves as an environment override: it hides later team updates to that persona for everyone on this server, and getting the team version back takes removing the override, then restoring the team persona, in Settings. Say so in your ask; the server adds both warnings too. Removing, restoring, turning personas on or off, and folders stay in Settings. Sharing with the team is Export YAML from Settings, added to the team folder through that repo's review.";
+export const J5_PERSONA_DESCRIPTION =
+  "This server's persona library, which everyone on it runs. list: each persona's purpose, access, whether it can start now, and its ordered model entries; independent_reviewer marks one that prefers a model that didn't write the work it reviews. read (persona_id): one persona's YAML as Settings exports it, its digest, where it comes from, and whether it overrides a folder persona or is turned off. propose (mode, persona_id): draft a persona for an Owner to save; it saves nothing. create needs display_name, description, instructions, access and models; edit needs expected_digest from read and only the fields that change. An edit of a team (folder) persona saves as an environment override that hides later team updates. Removing, restoring, turning personas on or off, and sharing stay in Settings.";
 
 export const J5_PROPOSE_CREW_DESCRIPTION =
-  "Propose a Crew for your brief, the second of the two ways to get help (the first is a subagent). Use it when the user asks for a crew, or when workers must respond to each other, such as a builder and reviewers iterating on a change. Give independent assignments to subagents. Mix saved personas and custom seats. Call j5_list_personas to choose a saved persona. For a custom seat, omit persona and supply instructions. It gets the brief and inherits your harness, model and reasoning. Access defaults to full-access on a roster the user approves and your own access on auto-approval. Use orchestrator_capabilities to override model_selection (instanceId, model, options) or runtime_mode or both. The project's Models for custom members lists must allow each custom seat's model and reasoning level, yours included. A refusal lists eligible choices. Saved personas are proposed with their own configuration; only the human may override their runtime before approval. A persona seat marked independent_reviewer prefers a model none of the seats it reviews runs on: every seat that is not a reviewer, unless reviews names some. When a roster is auto-approved, no seat may have more access than you run with, and persona seats use only their models checked in Models for custom members. " +
+  "Propose a Crew for your brief, the second of the two ways to get help (the first is a subagent). Use it when the user asks for a crew, or when workers must respond to each other, such as a builder and reviewers iterating on a change. Give independent assignments to subagents. Mix saved personas and custom seats. Call j5_persona list to choose a saved persona. For a custom seat, omit persona and supply instructions. It gets the brief and inherits your harness, model and reasoning. Access defaults to full-access on a roster the user approves and your own access on auto-approval. Use orchestrator_capabilities to override model_selection (instanceId, model, options) or runtime_mode or both. The project's Models for custom members lists must allow each custom seat's model and reasoning level, yours included. A refusal lists eligible choices. Saved personas are proposed with their own configuration; only the human may override their runtime before approval. A persona seat marked independent_reviewer prefers a model none of the seats it reviews runs on: every seat that is not a reviewer, unless reviews names some. When a roster is auto-approved, no seat may have more access than you run with, and persona seats use only their models checked in Models for custom members. " +
   BLOCKED_PERSONA_TOOL_TEXT +
   " Every seat names its workspace, with the same three choices as j5_spawn_agent. Name the crew for what it is for and give each seat a short lowercase-hyphen name like code-reviewer. By default the user reviews and edits the roster in this thread, then approves or declines. It never waits in anyone's Inbox, so when you tell someone where to approve it, name this thread, even if another agent said Inbox. If Auto-approve new Crews is on for your project, the proposed roster is created immediately with no approval card. The result says whether it is open or approved; the launch report arrives here once creation finishes or fails. Approval creates seats without starting turns. Send each member its first assignment when it has work. If you own a playbook run, hand off steps to eligible members using the playbook tools. Reuse finished members for follow-up work in the same thread. On a roster the user approves, each seat keeps its configured access and tool approvals, which may exceed yours. You become the crew's Captain and may command several crews at once; later requests, stops, and archives name the crew they mean. Use j5_send_message for member-to-member, member-to-Captain, and Captain-to-Captain coordination, including findings and direct results; artifacts do not gate these conversations. Members run their own review loops and message you only for a review pass, a blocker, a disagreement they could not settle, or their final result or step report; you resolve technical disagreements within the agreed scope and ask the user only when product intent or their judgment is needed. Reuse client_request_id to retry safely; a changed request is refused, so use a fresh one for new work. This tool works under every sandbox and approval policy, including approval policy never; never refuse the brief because approvals are disabled.";
 
 export const J5_REQUEST_CREW_MEMBER_DESCRIPTION =
-  "Put one more member on a Crew, the second of the two ways to get help: add one seat directly to a running crew you command when the work needs expertise the roster lacks. No human approval is needed, regardless of Auto-approve new Crews. Give a seat name, a persona id from j5_list_personas or required instructions for a custom seat, a reason identifying the missing expertise, and its workspace (the same choices as j5_propose_crew). Custom seats inherit your model selection and your own access unless you set model_selection or a narrower runtime_mode; a custom seat's model and reasoning level must be ones the project's Models for custom members lists allow. Saved personas use their own configuration, held to the models that list checks and to no more access than you run with; a refusal names the limit. " +
+  "Put one more member on a Crew, the second of the two ways to get help: add one seat directly to a running crew you command when the work needs expertise the roster lacks. No human approval is needed, regardless of Auto-approve new Crews. Give a seat name, a persona id from j5_persona list or required instructions for a custom seat, a reason identifying the missing expertise, and its workspace (the same choices as j5_propose_crew). Custom seats inherit your model selection and your own access unless you set model_selection or a narrower runtime_mode; a custom seat's model and reasoning level must be ones the project's Models for custom members lists allow. Saved personas use their own configuration, held to the models that list checks and to no more access than you run with; a refusal names the limit. " +
   BLOCKED_PERSONA_TOOL_TEXT +
   " A persona marked independent_reviewer prefers a model none of the members it reviews runs on: every member that is not a reviewer, unless reviews names some. Optionally give a brief; otherwise the seat gets the Crew's brief. To put a member's work on a different model, such as a reviewer whose model just wrote the work it will review, set replaces to that member's seat: the new member may reuse the seat name, and once it launches it is told where the old member's thread is. A playbook run owner explicitly assigns any step the old member held. The replaced member is stopped and leaves the Crew, and its thread stays readable. If the new member fails to launch, nothing changes, except that an allow_once it used is spent. The result returns the updated roster or refuses the seat with its name and reason; creation is reported separately here. The new member waits for its first assignment; send it with j5_send_message when the work is ready. Each member's configured access still controls tool approvals. Captain-only: a member sends the concern to its Captain with j5_send_message. Reuse client_request_id to retry safely; a changed request is refused, so use a fresh one for new work. Works under every approval policy, including approval policy never.";
 
@@ -790,10 +791,9 @@ const crewProposalDependencies = [
   ProjectService,
 ];
 
-const listAgentsDependencies = [McpInvocationContext.McpInvocationContext, ProviderRegistry];
-
-const proposePersonaDependencies = [
+const personaDependencies = [
   McpInvocationContext.McpInvocationContext,
+  ProviderRegistry,
   ThreadManagementService,
   A2AHomeRegistrar,
   AgentPersonaDrafts,
@@ -896,47 +896,19 @@ export const J5RequestCrewMemberTool = Tool.make("j5_request_crew_member", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, participantsOnly);
 
-const J5ListAgentsTool = Tool.make("j5_list_personas", {
-  description: J5_LIST_AGENTS_DESCRIPTION,
-  success: J5ListAgentsResult,
+const J5PersonaTool = Tool.make("j5_persona", {
+  description: J5_PERSONA_DESCRIPTION,
+  parameters: J5PersonaInput,
+  success: Schema.Union([J5ListAgentsResult, J5ReadPersonaResult, J5ProposePersonaResult]),
   failure: J5McpFailure,
   failureMode: "return",
-  dependencies: listAgentsDependencies,
+  dependencies: personaDependencies,
 })
-  .annotate(Tool.Title, "List personas")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
-
-const J5ReadPersonaTool = Tool.make("j5_read_persona", {
-  description: J5_READ_PERSONA_DESCRIPTION,
-  parameters: J5ReadPersonaInput,
-  success: J5ReadPersonaResult,
-  failure: J5McpFailure,
-  failureMode: "return",
-  dependencies: [McpInvocationContext.McpInvocationContext],
-})
-  .annotate(Tool.Title, "Read a persona")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
-
-const J5ProposePersonaTool = Tool.make("j5_propose_persona", {
-  description: J5_PROPOSE_PERSONA_DESCRIPTION,
-  parameters: J5ProposePersonaInput,
-  success: J5ProposePersonaResult,
-  failure: J5McpFailure,
-  failureMode: "return",
-  dependencies: proposePersonaDependencies,
-})
-  .annotate(Tool.Title, "Draft a persona")
+  .annotate(Tool.Title, "Personas")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, participantsOnly);
+  .annotate(Tool.OpenWorld, false);
 
 const J5StopCrewTool = Tool.make("j5_stop_crew", {
   description: J5_STOP_CREW_DESCRIPTION,
@@ -1030,9 +1002,7 @@ export const J5Toolkit = Toolkit.make(
   J5SendMessageTool,
   J5ListParticipantsTool,
   J5SpawnAgentTool,
-  J5ListAgentsTool,
-  J5ReadPersonaTool,
-  J5ProposePersonaTool,
+  J5PersonaTool,
   J5ProposeCrewTool,
   J5RequestCrewMemberTool,
   J5StopCrewTool,

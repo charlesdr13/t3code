@@ -367,21 +367,17 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         "html_preview",
         "html_render",
         "j5_archive_crew",
+        "j5_artifact",
         "j5_clear_own_ask",
-        "j5_list_artifacts",
         "j5_list_participants",
-        "j5_list_personas",
+        "j5_persona",
         "j5_playbook",
         "j5_playbook_run",
         "j5_propose_crew",
-        "j5_propose_persona",
-        "j5_read_artifact",
-        "j5_read_persona",
         "j5_request_crew_member",
         "j5_send_message",
         "j5_spawn_agent",
         "j5_stop_crew",
-        "j5_write_artifact",
         "link_issue",
         "link_pull_request",
         "link_pull_requests",
@@ -574,11 +570,11 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         expect(refused.error.code).toBe(-32602);
         expect(refused.error.message).toBe(`Tool '${name}' not found`);
       }
-      // J5's tools were renamed with a `j5_` prefix, and the playbook verbs folded into two action
-      // tools, keeping no aliases. An agent resumed from before may still call an old name; it gets
+      // J5's tools were renamed with a `j5_` prefix, and the playbook, persona and artifact verbs
+      // folded into action tools, keeping no aliases. An agent resumed from before may still call an old name; it gets
       // the unknown-tool error by name.
       const j5ToolNames = toolNames.filter((name) => name.startsWith("j5_"));
-      expect(j5ToolNames).toHaveLength(16);
+      expect(j5ToolNames).toHaveLength(12);
       const retiredPlaybookTools = ["list", "read", "save", "start", "current", "next", "back"]
         .concat(["assign", "revise", "complete", "cancel"])
         .map((verb) => `j5_playbook_${verb}`);
@@ -659,7 +655,6 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         "j5_clear_own_ask",
         "j5_list_participants",
         "j5_propose_crew",
-        "j5_propose_persona",
         "j5_request_crew_member",
         "j5_send_message",
         "j5_spawn_agent",
@@ -800,18 +795,17 @@ it.effect("offers t3_thread_launch to another environment's link and lets it cal
         "j5_send_message",
         "j5_list_participants",
         "j5_spawn_agent",
+        // Its list and read need no thread; its propose refuses an outside agent.
+        "j5_persona",
         "t3_thread_interrupt",
       ]) {
         expect(linkTools).toContain(listed);
       }
       for (const threadOnly of [
         "delegate_task",
-        "j5_list_artifacts",
-        "j5_read_artifact",
-        "j5_write_artifact",
+        "j5_artifact",
         "j5_propose_crew",
         "j5_request_crew_member",
-        "j5_propose_persona",
         "j5_stop_crew",
         "j5_archive_crew",
         "j5_clear_own_ask",

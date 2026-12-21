@@ -246,7 +246,7 @@ sends it "Continue where you left off."
 
 ### Report
 
-Save the report with `j5_write_artifact` at
+Save the report with `j5_artifact` (action write) at
 `test-reports/<branch>/<commit>.md`, one report for each commit you test, then
 send whoever asked for the test a short message with the verdict and that path.
 Put the verdict first. Quote an agent's words only where they are the
