@@ -55,7 +55,7 @@ it("renders the versioned peer envelope with exact reply semantics", () => {
     message: "Please verify the worker.",
   });
 
-  assert.equal(A2A_ENVELOPE_VERSION, 31);
+  assert.equal(A2A_ENVELOPE_VERSION, 32);
   assert.include(rendered, "Cross-agent message");
   // A steered message can land beside a tool result; the header says who delivered it.
   assert.include(
@@ -187,6 +187,7 @@ it("does not interpret caller text as an envelope template", () => {
 it("renders the receiver backlog notice with its measured counts", () => {
   const rendered = formatReceiverBacklogNotice({
     receiverId: ParticipantId.make("agent:busy"),
+    threadId: "thread-busy",
     waiting: 3,
     fromYou: 2,
   });
@@ -195,6 +196,7 @@ it("renders the receiver backlog notice with its measured counts", () => {
   assert.include(rendered, "3 message(s) waiting");
   assert.include(rendered, "2 from you");
   assert.include(rendered, "in one message");
+  assert.include(rendered, "queued in thread thread-busy: edit or cancel it there with t3_queue");
   assert.notInclude(rendered, "{{");
 });
 

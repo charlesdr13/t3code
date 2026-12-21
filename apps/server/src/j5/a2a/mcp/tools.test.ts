@@ -32,6 +32,7 @@ import {
   J5SpawnAgentInput,
   J5SpawnAgentTool,
   J5Toolkit,
+  J5_PERSONA_DESCRIPTION,
   J5_PROPOSE_CREW_DESCRIPTION,
   J5_REQUEST_CREW_MEMBER_DESCRIPTION,
   J5_SPAWN_AGENT_DESCRIPTION,
@@ -54,7 +55,7 @@ it.each([
     tool: J5SpawnAgentTool,
     field: "persona",
     description:
-      "Persona id from j5_list_personas. The spawn runs with that persona's instructions and access level. Omit provider, model, and reasoning to let the server choose from the persona's ordered entries; set them only to pin one of those entries.",
+      "Persona id from j5_persona list. The spawn runs with that persona's instructions and access level. Omit provider, model, and reasoning to let the server choose from the persona's ordered entries; set them only to pin one of those entries.",
   },
   {
     name: "j5_spawn_agent.environment_id",
@@ -84,6 +85,7 @@ it.effect.each([
     tool: J5Toolkit.tools.j5_playbook_run,
   },
   { name: "j5_spawn_agent", description: J5_SPAWN_AGENT_DESCRIPTION, tool: J5SpawnAgentTool },
+  { name: "j5_persona", description: J5_PERSONA_DESCRIPTION, tool: J5Toolkit.tools.j5_persona },
   { name: "j5_propose_crew", description: J5_PROPOSE_CREW_DESCRIPTION, tool: J5ProposeCrewTool },
   {
     name: "j5_request_crew_member",
@@ -139,9 +141,7 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
     "j5_playbook",
     "j5_playbook_run",
     "j5_send_message",
-    "j5_list_personas",
-    "j5_read_persona",
-    "j5_propose_persona",
+    "j5_persona",
     "j5_list_participants",
     "j5_propose_crew",
     "j5_request_crew_member",
@@ -159,9 +159,9 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
   assert.isTrue(Context.get(J5RequestCrewMemberTool.annotations, Tool.Destructive));
   assert.include(J5ProposeCrewTool.description ?? "", "including approval policy never");
   assert.include(J5RequestCrewMemberTool.description ?? "", "including approval policy never");
-  // Declared handoffs are written by the seat itself with the project j5_write_artifact tool
-  // (artifacts live in application storage, not the sandboxed workspace), so a read-only Claude
-  // persona must have it pre-approved beside the J5 verbs, as must the read-only artifact tools.
+  // Declared handoffs are written by the seat itself with j5_artifact (artifacts live in
+  // application storage, not the sandboxed workspace), so a read-only Claude persona must have it
+  // pre-approved beside the J5 verbs.
   assert.sameMembers(
     [...J5_CLAUDE_MCP_ALLOWED_TOOLS],
     [
@@ -169,14 +169,11 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
       ...Object.keys(J5Toolkit.tools)
         .filter((name) => name !== "j5_crew_seat")
         .map((name) => `mcp__t3-code__${name}`),
-      "mcp__t3-code__j5_write_artifact",
+      ...Object.keys(J5ArtifactToolkit.tools).map((name) => `mcp__t3-code__${name}`),
       "mcp__t3-code__delegate_task",
       "mcp__t3-code__task_status",
       "mcp__t3-code__task_cancel",
       "mcp__t3-code__t3_thread_interrupt",
-      ...Object.values(J5ArtifactToolkit.tools)
-        .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
-        .map((tool) => `mcp__t3-code__${tool.name}`),
     ],
   );
   assert.sameMembers(
@@ -210,8 +207,6 @@ it("publishes closed-world, non-destructive hints for every read-only J5 tool", 
       "t3_environment_read",
       "t3_project_read",
       "t3_thread_search",
-      "j5_list_personas",
-      "j5_read_persona",
       "j5_list_participants",
     ],
   );

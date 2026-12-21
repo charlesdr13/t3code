@@ -67,6 +67,16 @@ const PeerReplyTurn = Schema.Struct({
 const AskSent = Schema.Struct({
   askSent: Schema.Struct({ to: Schema.String, exchangeId: Schema.String, seq: Schema.Number }),
 });
+/** j5_send_message's result for a plain message that waits behind a busy receiver's turn. */
+const MessageQueued = Schema.Struct({
+  messageQueued: Schema.Struct({
+    to: Schema.String,
+    seq: Schema.Number,
+    threadId: Schema.String,
+    waiting: Schema.Number,
+    fromYou: Schema.Number,
+  }),
+});
 /** The Captain's launch report for an approved roster whose seats wait for their first work. */
 const LaunchReport = Schema.Struct({
   crewLaunchReport: Schema.Struct({ crew: Crew, proposalId: Schema.String }),
@@ -111,6 +121,7 @@ export const J5Turns = Schema.Record(
     PeerTurn,
     PeerReplyTurn,
     AskSent,
+    MessageQueued,
     LaunchReport,
     PersonaDeclined,
     SharedMessage,
@@ -168,6 +179,10 @@ const render = (turn: J5Turn): string => {
       message: turn.peerReply.message,
     });
   if ("askSent" in turn) return JSON.stringify(sendResult({ ...turn.askSent, newAsk: true }));
+  if ("messageQueued" in turn) {
+    const { to, seq, ...queued } = turn.messageQueued;
+    return JSON.stringify(sendResult({ to, seq, exchangeId: null, newAsk: false, queued }));
+  }
   if ("sharedMessage" in turn) return sharedMessage(turn.sharedMessage);
   if ("personaDeclined" in turn) {
     const declined = turn.personaDeclined;

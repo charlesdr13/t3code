@@ -82,7 +82,7 @@ const make = Effect.gen(function* () {
     list: Effect.fn("ArtifactMcpService.list")(function* (scope, input) {
       const projectId = yield* projectIdFor(scope);
       const listed = yield* artifacts.list(projectId).pipe(mapWorkspaceError);
-      // Agents pass back the logical `artifacts/...` path that j5_write_artifact returns.
+      // Agents pass back the logical `artifacts/...` path that a j5_artifact write returns.
       const prefix = input.prefix?.replace(/^artifacts\//, "") ?? "";
       const matching = listed.filter((entry) => entry.path.startsWith(prefix));
       const cursor = input.cursor ?? 0;

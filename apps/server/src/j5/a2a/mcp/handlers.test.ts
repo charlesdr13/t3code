@@ -286,12 +286,10 @@ it.effect("namespaces mutating-tool idempotency and sender identity from authent
       "j5_clear_own_ask",
       "j5_crew_seat",
       "j5_list_participants",
-      "j5_list_personas",
+      "j5_persona",
       "j5_playbook",
       "j5_playbook_run",
       "j5_propose_crew",
-      "j5_propose_persona",
-      "j5_read_persona",
       "j5_request_crew_member",
       "j5_send_message",
       "j5_spawn_agent",
@@ -2757,7 +2755,7 @@ it.effect("lists every ordered model entry with structured reasons and chosen in
       );
       const toolkit = yield* J5Toolkit;
       const response = yield* toolkit
-        .handle("j5_list_personas", {})
+        .handle("j5_persona", { action: "list" })
         .pipe(
           Stream.unwrap,
           Stream.run(Sink.last()),
@@ -2854,16 +2852,16 @@ it.effect("reads a team persona and drafts an edit of it without touching the li
         }),
       );
       const toolkit = yield* J5Toolkit;
-      const handle = (name: "j5_read_persona" | "j5_propose_persona", params: unknown) =>
+      const handle = (params: unknown, caller = scope) =>
         toolkit
-          .handle(name, params as never)
+          .handle("j5_persona", params as never)
           .pipe(
             Stream.unwrap,
             Stream.run(Sink.last()),
             Effect.flatMap(Effect.fromOption),
-            Effect.provideService(McpInvocationContext, scope),
+            Effect.provideService(McpInvocationContext, caller),
           );
-      const read = yield* handle("j5_read_persona", { persona_id: "team-reviewer" });
+      const read = yield* handle({ action: "read", persona_id: "team-reviewer" });
       assert.isFalse(read.isFailure);
       const persona = read.result as {
         readonly yaml: string;
@@ -2878,7 +2876,8 @@ it.effect("reads a team persona and drafts an edit of it without touching the li
       );
       assert.include(persona.yaml, "id: team-reviewer");
 
-      const proposed = yield* handle("j5_propose_persona", {
+      const proposed = yield* handle({
+        action: "propose",
         mode: "edit",
         persona_id: "team-reviewer",
         expected_digest: persona.digest,
@@ -2886,26 +2885,43 @@ it.effect("reads a team persona and drafts an edit of it without touching the li
       });
       assert.isFalse(proposed.isFailure, JSON.stringify(proposed.encodedResult));
       const draft = proposed.result as {
+        readonly draft_id: string;
         readonly summary: string;
         readonly warnings: ReadonlyArray<string>;
+        readonly next: string;
       };
       assert.include(draft.summary, '- Description: "');
+      assert.include(draft.next, `persona_draft_id="${draft.draft_id}"`);
       assert.lengthOf(draft.warnings, 2);
       // Only the Owner's Save persona writes the library; the folder file is never written.
       const library = yield* makeAgentPersonaLibrary;
       assert.notInclude((yield* library.catalog()).importedIds, "team-reviewer");
       assert.notInclude(yield* fs.readFileString(file), "strictly");
 
-      const incomplete = yield* handle("j5_propose_persona", {
+      const incomplete = yield* handle({
+        action: "propose",
         mode: "create",
         persona_id: "release-notes",
         display_name: "Release Notes",
       });
       assert.isTrue(incomplete.isFailure);
       assert.include(JSON.stringify(incomplete.encodedResult), "needs display_name, description");
-      const unknown = yield* handle("j5_read_persona", { persona_id: "nobody" });
+      const unknown = yield* handle({ action: "read", persona_id: "nobody" });
       assert.isTrue(unknown.isFailure);
       assert.include(JSON.stringify(unknown.encodedResult), "There is no persona nobody here.");
+      // A subagent reads personas but has no j5_send_message to have a draft saved with.
+      const subagent = { ...scope, thread: { ...scope.thread!, subagent: true } };
+      const fromSubagent = yield* handle(
+        { action: "propose", mode: "create", persona_id: "release-notes" },
+        subagent,
+      );
+      assert.include(
+        JSON.stringify(fromSubagent.encodedResult),
+        "A subagent cannot ask the person",
+      );
+      assert.isFalse(
+        (yield* handle({ action: "read", persona_id: "team-reviewer" }, subagent)).isFailure,
+      );
     }).pipe(Effect.provide(layer));
   }),
 );

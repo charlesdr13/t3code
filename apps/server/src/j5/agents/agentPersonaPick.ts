@@ -107,7 +107,7 @@ export const RUNTIME_MODE_LABEL: Record<RuntimeMode, string> = {
   "full-access": "Full access",
 };
 
-// A persona's sandbox reads as the roster card and j5_list_personas name it; a plain mode by name.
+// A persona's sandbox reads as the roster card and j5_persona list name it; a plain mode by name.
 const accessLabel = (access: AgentAccess) =>
   access.sandbox === "readOnly"
     ? "Read only"

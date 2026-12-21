@@ -27,7 +27,7 @@ export const ArtifactReadInput = Schema.Struct({
 });
 export type ArtifactReadInput = typeof ArtifactReadInput.Type;
 
-/** The most entries one `j5_list_artifacts` page returns, and how many it returns by default. */
+/** The most entries one `j5_artifact` list page returns, and how many it returns by default. */
 const ARTIFACT_LIST_MAX_LIMIT = 200;
 export const ARTIFACT_LIST_DEFAULT_LIMIT = 100;
 

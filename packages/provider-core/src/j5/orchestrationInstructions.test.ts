@@ -136,11 +136,12 @@ describe("J5 orchestration instructions", () => {
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "what should come back in that brief");
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "A Crew is a group of Peer Agents");
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "Use `j5_propose_crew`");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "Use `j5_list_participants`");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "later work owed by an existing participant");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "get its id from `j5_list_participants`");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "work an existing participant owes you");
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "expect_reply=true");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "open an Exchange");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "continue with other work");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "continue other work or end your turn");
+    // The send result's deliveryNotice names t3_queue when a message waits.
+    assert.notInclude(J5_ORCHESTRATION_INSTRUCTIONS, "t3_queue");
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`delegate_task` with persona=ID");
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`@persona:ID`");
     // Upstream's raw thread tools stay hidden, so its guidance for them is not ported.
@@ -258,7 +259,7 @@ describe("J5 orchestration instructions", () => {
     );
     assert.include(
       J5_ORCHESTRATION_INSTRUCTIONS,
-      "saved personas from `j5_list_personas` with custom seats",
+      "saved personas from `j5_persona` with custom seats",
     );
     assert.notInclude(J5_ORCHESTRATION_INSTRUCTIONS, "`list_agents`");
     assert.include(
@@ -283,7 +284,6 @@ describe("J5 orchestration instructions", () => {
       "reason naming the concern and needed responsibility",
     );
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "it needs no approval");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "otherwise they queue for its next turn");
   });
 
   it("has members run their own review loops and the Captain own the outcome", () => {
@@ -309,17 +309,15 @@ describe("J5 orchestration instructions", () => {
   });
 
   it("routes durable planning outputs into artifacts and excludes working files", () => {
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "durable, user-consumable planning outputs");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`j5_write_artifact`");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`j5_list_artifacts`");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`j5_read_artifact`");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "across threads and agents");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "`j5_artifact` keeps durable planning outputs");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "in application data outside the repository");
+    assert.include(
+      J5_ORCHESTRATION_INSTRUCTIONS,
+      "a path under `artifacts/` is one of them, not a repository file",
+    );
     assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "source code, build output, logs");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "temporary scratch files");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "Artifacts panel");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "outside the repository");
-    // Handoffs are the one place j5_write_artifact appends instead of replacing; the model is told.
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "Artifacts under `handoffs/` are versioned");
-    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "rather than replacing it");
+    assert.include(J5_ORCHESTRATION_INSTRUCTIONS, "in backticks or as a Markdown link, never bare");
+    // Paging and handoff versioning are j5_artifact's own description, not standing text.
+    assert.notInclude(J5_ORCHESTRATION_INSTRUCTIONS, "handoffs/");
   });
 });

@@ -30,6 +30,8 @@ import { LedgerMessageId, Participant, type ParticipantId, type SendMode } from 
 export type ReceiverBacklog =
   | {
       readonly type: "behind_turn";
+      /** The receiver's thread, whose queue holds the message once it is handed over. */
+      readonly threadId: ThreadId;
       /** Messages that will each start their own turn once the receiver's current turn ends. */
       readonly waiting: number;
       /** How many of those the caller sent. */
@@ -167,6 +169,7 @@ export const readReceiverBacklog = Effect.fn("j5.a2a.readReceiverBacklog")(
           })).messages;
     return {
       type: "behind_turn",
+      threadId: participant.threadId,
       waiting: queued.length + pending.length,
       fromCaller:
         queuedMessages.filter((message) => message.senderThreadId === input.callerThreadId).length +
@@ -201,6 +204,7 @@ export const withDeliveryNotice = Effect.fn("j5.a2a.withDeliveryNotice")(functio
     backlog.type === "behind_turn"
       ? formatReceiverBacklogNotice({
           receiverId: input.receiverId,
+          threadId: backlog.threadId,
           waiting: backlog.waiting,
           fromYou: backlog.fromCaller,
         })

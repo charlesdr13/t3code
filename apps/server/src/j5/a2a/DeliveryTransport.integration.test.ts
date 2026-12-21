@@ -1179,7 +1179,7 @@ it.effect("waits for the turn by default where a steer would interrupt running t
           callerThreadId: caller.threadId,
           sentMessageId: sent.messageId,
         }),
-        { type: "behind_turn", waiting: 1, fromCaller: 1 },
+        { type: "behind_turn", threadId: target.threadId, waiting: 1, fromCaller: 1 },
       );
       // The worker runs alongside, so a delivery that steered anyway is acknowledged and shows.
       yield* runWorkerUntil(
@@ -1317,6 +1317,7 @@ it.effect("measures the backlog a send waits behind on a busy receiver", () =>
       const third = yield* send.send(sendInput(caller, "third"));
       assert.deepStrictEqual(yield* backlogFor(third), {
         type: "behind_turn",
+        threadId: target.threadId,
         waiting: 2,
         fromCaller: 2,
       });
@@ -1325,6 +1326,7 @@ it.effect("measures the backlog a send waits behind on a busy receiver", () =>
       yield* send.send(sendInput(other, "other"));
       assert.deepStrictEqual(yield* backlogFor(third), {
         type: "behind_turn",
+        threadId: target.threadId,
         waiting: 3,
         fromCaller: 2,
       });
@@ -1384,7 +1386,7 @@ it.effect("counts a message queued before an Astra turn became steerable", () =>
           callerThreadId: ThreadId.make("thread:j5-a2a-delivery-backlog-astra-queued-caller"),
           sentMessageId: target.messageId,
         }),
-        { type: "behind_turn", waiting: 1, fromCaller: 0 },
+        { type: "behind_turn", threadId: target.threadId, waiting: 1, fromCaller: 0 },
       );
     }).pipe(Effect.provide(makeTestLayer(harness)));
   }),
@@ -1430,6 +1432,7 @@ it.effect.each(["gpt-5.4", "gpt-6-astra"])(
         const queued = yield* sendAs("queued", "queue");
         assert.deepStrictEqual(yield* backlogFor(queued.messageId, "queue"), {
           type: "behind_turn",
+          threadId: target.threadId,
           waiting: 1,
           fromCaller: 1,
         });
@@ -1442,6 +1445,7 @@ it.effect.each(["gpt-5.4", "gpt-6-astra"])(
         const afterStop = yield* sendAs("after-stop");
         assert.deepStrictEqual(yield* backlogFor(afterStop.messageId), {
           type: "behind_turn",
+          threadId: target.threadId,
           waiting: 2,
           fromCaller: 2,
         });
@@ -4161,7 +4165,7 @@ it.effect(
         // The delivery resumes the held queue, so the message waits only behind the turn.
         assert.equal(
           yield* sendNoticeTo("notice-held-busy", target),
-          `${target.receiverId} is in the middle of a turn, with 1 message(s) waiting for it (1 from you). It will handle each one as a separate turn after its current turn ends, so put any further updates for it in one message.`,
+          `${target.receiverId} is in the middle of a turn, with 1 message(s) waiting for it (1 from you). It will handle each one as a separate turn after its current turn ends, so put any further updates for it in one message. Until then, your message is queued in thread ${target.threadId}: edit or cancel it there with t3_queue.`,
         );
       }).pipe(Effect.provide(makeLifecycleTestLayer(harness)));
     }),

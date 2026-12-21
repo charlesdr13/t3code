@@ -63,6 +63,7 @@ import {
   withBackgroundWait,
   withDevices,
   worldFilePaths,
+  shellRequest,
 } from "../mcp-tool-use/run.ts";
 import { deviceFailure, isDeviceTool } from "../mcp-tool-use/devices.ts";
 import {
@@ -73,6 +74,7 @@ import {
   j5MockedArchive,
   j5MockedPlaybookError,
   j5PlaybookAssigneeRefusal,
+  j5PersonaDraftNext,
   j5PlaybookGuidance,
   j5PlaybookInputRefusal,
   j5Queue,
@@ -230,6 +232,22 @@ export const agentToolOptions = ({ setup }: McpToolUseCase) => ({
   browserToolsAvailable: setup.world?.browserAgentAccess !== false,
   deviceToolsAvailable: setup.world?.deviceAgentAccess !== false,
 });
+
+/** J5's artifact store lives outside the checkout, so the shell simulator never sees `world.artifacts`. */
+export const j5ShellRequest = (
+  sample: Sample,
+  call: Parameters<typeof shellRequest>[1],
+  model: string,
+) => {
+  const { setup } = sample.testCase;
+  if (!setup.world?.artifacts) return shellRequest(sample, call, model);
+  const { artifacts: _artifacts, ...world } = setup.world;
+  return shellRequest(
+    { ...sample, testCase: { ...sample.testCase, setup: { ...setup, world } } },
+    call,
+    model,
+  );
+};
 
 /**
  * Upstream's sample state, built on its Claude template. Only the state is used here (the fake
@@ -541,10 +559,10 @@ const actionMock = (sample: Sample, name: string, input: Readonly<Record<string,
   const mock = key === name ? undefined : sample.testCase.setup.mocks?.[key];
   if (mock === undefined) return undefined;
   if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0)
-    return { mock };
+    return { key, mock };
   const n = sample.mockCalls.get(key) ?? 0;
   sample.mockCalls.set(key, n + 1);
-  return { mock: mock.$sequence[Math.min(n, mock.$sequence.length - 1)] as unknown };
+  return { key, mock: mock.$sequence[Math.min(n, mock.$sequence.length - 1)] as unknown };
 };
 
 const answer = async (
@@ -586,7 +604,10 @@ const answer = async (
   if (action !== undefined && mock !== "default")
     return isRecord(mock) && typeof mock.$error === "string"
       ? { value: mock.$error, isError: true }
-      : { value: j5PlaybookGuidance(name, input, mock), isError: false };
+      : {
+          value: j5PlaybookGuidance(name, input, j5PersonaDraftNext(action.key, mock)),
+          isError: false,
+        };
   const queued = mock === undefined ? j5Queue(sample, name, input) : undefined;
   if (queued !== undefined) return queued;
   if (name === "orchestrator_capabilities") {
