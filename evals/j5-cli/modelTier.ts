@@ -11,9 +11,7 @@ import * as NodePath from "node:path";
 import bundledManifest from "../../apps/server/src/provider/model-manifest.json" with { type: "json" };
 
 export type Harness = "claude" | "codex";
-export const TIERS = ["floor", "matrix"] as const;
-export type Tier = (typeof TIERS)[number];
-export const isTier = (value: string): value is Tier => TIERS.some((tier) => tier === value);
+type Tier = "floor" | "matrix";
 
 export type Manifest = {
   readonly providers: Readonly<
@@ -45,9 +43,7 @@ const readManifest = (file: string) => {
 };
 
 /**
- * `file` (default `$EVAL_MODEL_MANIFEST`) reads a manifest the host already resolved, as the
- * container does, since its egress allowlist has no GitHub. Otherwise a cache younger than `ttlMs`
- * wins, then upstream's live manifest (written to the cache), then the bundled one.
+ * The submitting client resolves one snapshot. Workers receive only the selected model IDs.
  */
 export const loadModelManifest = async (
   options: {
@@ -139,7 +135,7 @@ export const resolveTier = (
   return [floor.n1 ?? floor.n];
 };
 
-/** Every model slug the manifest lists for the harness, to check an explicit `--model`. */
+/** Every model slug the manifest lists for the harness. */
 export const manifestModelsForHarness = (
   harness: Harness,
   manifest: Manifest = bundledManifest,

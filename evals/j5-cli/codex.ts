@@ -10,6 +10,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import {
   buildCodexTurnStartParams,
@@ -29,6 +30,37 @@ import {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Only inspect app-server RPC and terminal turn errors, never tool output or a transcript.
+export const codexAuthFailure = (error: unknown): "unauthorized" | "refresh_failed" | undefined => {
+  if (!isRecord(error)) return;
+  const info = error.codexErrorInfo;
+  if (info === "unauthorized") return "unauthorized";
+  if (isRecord(info)) {
+    const detail =
+      info.httpConnectionFailed ??
+      info.responseStreamConnectionFailed ??
+      info.responseStreamDisconnected ??
+      info.responseTooManyFailedAttempts;
+    if (isRecord(detail) && detail.httpStatusCode === 401) return "unauthorized";
+  }
+  if (info === "rateLimitExceeded" || info === "usageLimitExceeded") return;
+  if (
+    typeof error.message === "string" &&
+    /your access token could not be refreshed|\brefresh_token_(?:expired|reused|invalidated)\b/i.test(
+      error.message,
+    )
+  )
+    return "refresh_failed";
+};
+type AuthFailure = NonNullable<ReturnType<typeof codexAuthFailure>>;
+export class CodexAuthError extends Schema.TaggedError<CodexAuthError>()("CodexAuthError", {
+  classification: Schema.Literals(["unauthorized", "refresh_failed"]),
+}) {
+  override get message() {
+    return "Codex authentication failed: " + this.classification;
+  }
+}
 
 // The native-agent flags of managedCodexLaunchArgs in CodexManagedRuntime.ts, the sharing launch.
 const SUBSCRIPTION_SHARING_ARGS = [
@@ -69,7 +101,7 @@ const startAppServer = (env: NodeJS.ProcessEnv, configArgs: ReadonlyArray<string
       method?: string;
       params?: Record<string, unknown>;
       result?: unknown;
-      error?: { message: string };
+      error?: { message: string; data?: unknown };
     };
     if (message.method !== undefined && message.id !== undefined) {
       // A request from Codex, such as an approval.
@@ -88,8 +120,12 @@ const startAppServer = (env: NodeJS.ProcessEnv, configArgs: ReadonlyArray<string
     } else if (message.id !== undefined) {
       const waiter = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) waiter?.reject(new Error(`${message.error.message}`));
-      else waiter?.resolve(message.result);
+      if (message.error) {
+        const auth = codexAuthFailure(message.error.data) ?? codexAuthFailure(message.error);
+        waiter?.reject(
+          auth ? new CodexAuthError({ classification: auth }) : new Error(message.error.message),
+        );
+      } else waiter?.resolve(message.result);
     }
   });
   child.on("exit", (code) => {
@@ -147,7 +183,7 @@ export const runCodex = async (
     ) => void;
     readonly signal: AbortSignal;
   },
-): Promise<PlaybookTrace & { readonly usage: Usage }> => {
+): Promise<PlaybookTrace & { readonly usage: Usage; codexAuth?: AuthFailure }> => {
   const { testCase } = sample;
   const usage = emptyUsage();
   let playbookStartCallCount: number | undefined;
@@ -238,6 +274,7 @@ export const runCodex = async (
     const messages: Array<string> = [];
     let planText: string | undefined;
     const mcpCalls = new Map<string, SampleRun["calls"][number]>();
+    let authFailure: AuthFailure | undefined;
     const done = new Promise<void>((resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(options.signal.reason));
       server.onNotification((method, params) => {
@@ -292,8 +329,12 @@ export const runCodex = async (
           usage.inputTokens = Number(total.inputTokens ?? 0) - Number(total.cachedInputTokens ?? 0);
           usage.cachedInputTokens = Number(total.cachedInputTokens ?? 0);
           usage.outputTokens = Number(total.outputTokens ?? 0);
+        } else if (method === "error" && params.willRetry === false) {
+          authFailure = codexAuthFailure(params.error) ?? authFailure;
         } else if (method === "turn/completed") {
           const turn = isRecord(params.turn) ? params.turn : {};
+          authFailure =
+            turn.status === "failed" ? (codexAuthFailure(turn.error) ?? authFailure) : undefined;
           run.stopReason = turn.status === "completed" ? "end_turn" : String(turn.status);
           resolve();
         }
@@ -301,10 +342,11 @@ export const runCodex = async (
     });
     await server.request("turn/start", turnParams);
     await done;
-    if (hookError !== undefined) throw hookError;
+    if (hookError !== undefined && !authFailure) throw hookError;
     run.text = messages.join("\n");
     return {
       ...run,
+      ...(authFailure ? { codexAuth: authFailure } : {}),
       ...(planText === undefined ? {} : { planText }),
       ...(playbookStartCallCount === undefined ? {} : { playbookStartCallCount }),
       ...(playbookStartOffset === undefined ? {} : { playbookStartOffset }),

@@ -93,8 +93,9 @@ where the agent makes the decision it governs.
 ## Evals and review
 
 - **Floor first.** Check a change to any layer with [`evals/j5-cli`](../../../evals/j5-cli/README.md)
-  on the floor tier of each harness the change affects (`--harness <h> --tier floor`): the N−1
-  Sonnet on Claude and Sol on Codex (N where there is no N−1), resolved from
+  using `evals run --manifest request.json` at a pushed commit. Include a job such as
+  `{"harness":"codex","suite":"core","tier":"floor"}` for each affected harness. The floor is the
+  N−1 Sonnet on Claude and Sol on Codex (N where there is no N−1), resolved from
   `model-manifest.json`. It is the weakest model the evals hold J5's text to, so a rule must hold
   there.
 - **Cases come from real failures.** Each case reproduces a real failure (or guards real good
