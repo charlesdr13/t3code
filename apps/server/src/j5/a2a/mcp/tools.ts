@@ -690,7 +690,7 @@ export const J5_SPAWN_AGENT_DESCRIPTION =
   BLOCKED_PERSONA_TOOL_TEXT +
   " Without a persona it runs in your permission and interaction modes, or in narrower ones you set with runtime_mode and interaction_mode. Without a persona its model and reasoning level must be ones the project's Models for custom members lists allow; an ineligible one is refused with the eligible ones. Attach files to the brief with attachments. Choose its workspace every time (see the workspace field). A new worktree is prepared after this returns, and the agent begins once it is bound, possibly while the project's setup script is still running; if preparing it fails, the agent's thread shows why, and it is not retried. Reuse client_request_id to retry the same spawn safely; reusing it with any change to the request is refused, so use a fresh one for new work.";
 
-export const J5_PERSONA_DESCRIPTION =
+const J5_PERSONA_DESCRIPTION =
   "This server's persona library, which everyone on it runs. list: each persona's purpose, access, whether it can start now, and its ordered model entries; independent_reviewer marks one that prefers a model that didn't write the work it reviews. read (persona_id): one persona's YAML as Settings exports it, its digest, where it comes from, and whether it overrides a folder persona or is turned off. propose (mode, persona_id): draft a persona for an Owner to save; it saves nothing. create needs display_name, description, instructions, access and models; edit needs expected_digest from read and only the fields that change. An edit of a team (folder) persona saves as an environment override that hides later team updates. Removing, restoring, turning personas on or off, and sharing stay in Settings.";
 
 export const J5_PROPOSE_CREW_DESCRIPTION =

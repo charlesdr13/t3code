@@ -1,0 +1,125 @@
+// Runs after the mock registration setup in AgentContextBudget.test.ts.
+import * as Context from "effect/Context";
+import { McpSchema } from "effect/ai";
+import * as instructions from "../../../../packages/provider-core/src/server/orchestrationInstructions.ts";
+import {
+  buildRuntimeInstructions,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "../../../../packages/provider-core/src/server/runtimeInstructions.ts";
+import { readFileSync } from "node:fs";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import * as send from "../j5/a2a/SendService.ts";
+
+const cursorSource = readFileSync(
+  "../../../../packages/provider-cursor/src/server/adapter.ts",
+  "utf8",
+);
+const cursorWait = JSON.parse(
+  cursorSource.match(/const CURSOR_BACKGROUND_WAIT_INSTRUCTIONS =\s*(".*?");/)[1],
+);
+
+const capture = Effect.gen(function* () {
+  const mcp = yield* McpServer.McpServer;
+  const tools = mcp.tools.map(({ tool }) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+  }));
+  const codex = Object.fromEntries(
+    Object.entries(
+      buildCodexAdditionalContext(
+        { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
+        { browser: true, device: true },
+      ),
+    ).map(([key, entry]) => [key, entry.value]),
+  );
+  const claude = claudeSystemAppend();
+  // The separate budget check owns byte limits. Show the diff even when it fails.
+  const listed = {};
+  for (const provider of ["Codex", "Claude Code", "Cursor", "Antigravity"]) {
+    const capabilities = new Set([
+      "preview",
+      "device",
+      "orchestration",
+      "worktree",
+      "pull-requests",
+      "issues",
+    ]);
+    if (["Claude Code", "Cursor"].includes(provider)) capabilities.add("background-wait");
+    const scope = {
+      environmentId: "demo",
+      capabilities,
+      issuedAt: 1,
+      requestNamespace: "demo",
+      forge: true,
+      linkedEnvironments: true,
+      agentFeedback: "off",
+      client: undefined,
+      thread: { threadId: "reviewer", providerSessionId: "demo", providerInstanceId: provider },
+    };
+    listed[provider] = yield* Effect.sync(() =>
+      mcp.tools
+        .filter(({ annotations }) => {
+          const enabled = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+          return !enabled || enabled({ protocolVersion: "", capabilities: {} });
+        })
+        .map(({ tool }) => tool.name),
+    ).pipe(Effect.provideService(McpInvocationContext, scope));
+  }
+  const alwaysLoad = mcp.tools
+    .filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"])
+    .map(({ tool }) => tool.name);
+  const cursor = instructions
+    .t3OrchestrationPrompt({
+      prompt: "",
+      hasT3Mcp: true,
+      hasDeviceTools: true,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+      providerInstructions: cursorWait,
+    })
+    .split("\n\n<user_request>")[0];
+  const acp = instructions
+    .t3AcpPromptWithInstructions({
+      prompt: "",
+      state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: true },
+    })
+    .split("\n\n<user_request>")[0];
+  const runtime = {
+    Cursor: buildRuntimeInstructions({ harness: "Cursor", model: "auto" }),
+    Antigravity: buildRuntimeInstructions({
+      harness: "Antigravity",
+      model: "auto",
+      pullRequestLinking: false,
+    }),
+  };
+  const errors = {};
+  for (const key of [
+    "A2AHumanAskOrReplyRequiredError",
+    "A2AIntentRequiredError",
+    "A2AUrgencyRequiredError",
+    "A2AParticipantNotFoundError",
+  ]) {
+    const error = new send[key]({ participantId: "{{to}}" });
+    errors[key] = { code: error._tag, message: error.message };
+  }
+  const env = JSON.parse(readFileSync("../j5/a2a/envelopes.v1.json", "utf8"));
+  console.log(
+    JSON.stringify({
+      codex,
+      claude,
+      cursor,
+      acp,
+      runtime,
+      linking: PULL_REQUEST_LINKING_INSTRUCTIONS,
+      tools,
+      recordings,
+      playbookExamples,
+      listed,
+      alwaysLoad,
+      env,
+      errors,
+    }),
+  );
+}).pipe(Effect.provide(layerAdvertisedTools));
+await Effect.runPromise(capture);
