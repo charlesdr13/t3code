@@ -22,7 +22,7 @@ const capture = Effect.gen(function* () {
   const mcp = yield* McpServer.McpServer;
   const tools = mcp.tools.map(({ tool }) => ({
     name: tool.name,
-    description: tool.description,
+    description: tool.description ?? "",
     inputSchema: tool.inputSchema,
   }));
   const codex = Object.fromEntries(
