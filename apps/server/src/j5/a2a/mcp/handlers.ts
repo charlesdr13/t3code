@@ -8,7 +8,12 @@ import {
   resolveCallerMembership,
   stateError,
 } from "../AgentCaller.ts";
-import { type ChatAttachment, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  type AgentPersonaId,
+  type ChatAttachment,
+  EnvironmentId,
+  ProjectId,
+} from "@t3tools/contracts";
 import { playbookHandlers } from "../../playbooks/mcp.ts";
 import { crewSeatHandler } from "./crewSeatHandler.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -90,6 +95,7 @@ import { AgentPersonaEscalations } from "../../agents/agentPersonaEscalation.ts"
 import {
   AgentPersonaDrafts,
   type AgentPersonaDraftRequest,
+  personaDraftNext,
 } from "../../agents/agentPersonaDrafts.ts";
 import type { ParticipantProvenanceView } from "../placementContracts.ts";
 import {
@@ -97,7 +103,9 @@ import {
   J5Toolkit,
   type J5ArchiveCrewFailure,
   type J5McpFailure,
+  type J5PersonaInput,
   type J5ProposeCrewInput,
+  type J5ProposePersonaInput,
 } from "./tools.ts";
 
 const isJ5PersonaBlockedError = Schema.is(J5PersonaBlockedError);
@@ -248,7 +256,7 @@ const crewProposalNextStep = (error: CrewProposalError) =>
     ? error.nextStep
     : error._tag === "CrewLaunchSeatUnavailableError"
       ? (error.nextStep ??
-        "Or choose a different persona from j5_list_personas that fits the work, then retry.")
+        "Or choose a different persona from j5_persona list that fits the work, then retry.")
       : error._tag === "CrewLaunchModelNotEligibleError"
         ? "Give that custom member one of the eligible models or levels above, or leave its model unset to use yours if yours is eligible, then retry."
         : error._tag === "CrewLaunchCapError"
@@ -297,6 +305,153 @@ export const crewSeatFromInput = (seat: J5ProposeCrewInput["seats"][number]) => 
   ...(seat.runtime_mode === undefined ? {} : { runtimeMode: seat.runtime_mode }),
   ...(seat.reviews === undefined ? {} : { reviews: seat.reviews }),
   workspace: spawnWorkspaceFromInput(seat.workspace),
+});
+
+const personaCatalog = (retry: string) =>
+  Effect.flatMap(makeAgentPersonaLibrary, (library) =>
+    library
+      .catalog()
+      .pipe(
+        Effect.mapError((error) =>
+          stateError(
+            `The persona library cannot be read: ${error.message}`,
+            `Ask the user to fix the persona library in Settings → Agent Setup, then retry ${retry}.`,
+          ),
+        ),
+      ),
+  );
+
+const listPersonas = Effect.gen(function* () {
+  const current = yield* personaCatalog("j5_persona list");
+  const providers = yield* (yield* ProviderRegistry).getProviders;
+  const disabled = new Set(current.disabledIds);
+  const catalog = buildAgentPersonaCatalog(
+    providers,
+    current.definitions,
+    yield* Clock.currentTimeMillis,
+  );
+  return {
+    diagnostics: current.diagnostics,
+    personas: catalog.personas.map((persona) => {
+      const isDisabled = disabled.has(persona.personaId);
+      const available = !isDisabled && persona.availability.status === "available";
+      return {
+        id: persona.personaId,
+        display_name: persona.displayName,
+        description: persona.description,
+        access: persona.defaultAuthorityPolicy,
+        independent_reviewer: persona.independentReviewer === true,
+        availability: isDisabled
+          ? ("disabled" as const)
+          : available
+            ? ("available" as const)
+            : ("blocked" as const),
+        entries: persona.modelEntries ?? [],
+        selected_entry_index:
+          persona.availability.status === "available" && !isDisabled
+            ? (persona.availability.resolvedEntryIndex ??
+              (persona.availability.resolvedRoute === "primary" ? 0 : 1))
+            : null,
+      };
+    }),
+  };
+});
+
+const readPersona = Effect.fn("j5.a2a.mcp.readPersona")(function* (personaId: AgentPersonaId) {
+  const current = yield* personaCatalog("j5_persona read");
+  const definition = current.definitions.find(({ id }) => id === personaId);
+  if (definition === undefined)
+    return yield* stateError(
+      current.removedSources.some(({ id }) => id === personaId)
+        ? `${personaId} is removed in this environment.`
+        : `There is no persona ${personaId} here.`,
+      "Check j5_persona list for the personas you can read; only an Owner restores a removed one, in Settings → Agent Setup.",
+    );
+  const imported = current.importedIds.includes(definition.id);
+  return {
+    id: definition.id,
+    yaml: definitionYaml(definition),
+    digest: definitionDigest(definition),
+    origin: imported ? ("imported" as const) : ("folder" as const),
+    folder_file: current.sourcePaths.get(definition.id) ?? null,
+    overrides_folder: imported && current.sourcePaths.has(definition.id),
+    disabled: current.disabledIds.includes(definition.id),
+  };
+});
+
+const proposePersona = Effect.fn("j5.a2a.mcp.proposePersona")(function* (
+  input: J5ProposePersonaInput,
+  scope: McpThreadInvocationScope,
+) {
+  // A subagent has no j5_send_message, so nobody could ever be asked to save its draft.
+  if (scope.thread.subagent === true)
+    return yield* stateError(
+      "A subagent cannot ask the person, so it cannot have a persona draft saved.",
+      "Put the persona you would propose in your result for the agent that started you.",
+    );
+  const proposerParticipantId = yield* (yield* A2AHomeRegistrar)
+    .getHomeForThread(scope.thread.threadId)
+    .pipe(
+      Effect.map((home) => home.participantId),
+      Effect.catchTags({
+        A2AHomeNotFoundError: () => Effect.succeed(participantIdForThread(scope.thread.threadId)),
+      }),
+    );
+  const fields = {
+    ...(input.display_name === undefined ? {} : { displayName: input.display_name }),
+    ...(input.description === undefined ? {} : { description: input.description }),
+    ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+    ...(input.access === undefined ? {} : { access: input.access }),
+    ...(input.models === undefined ? {} : { modelRoute: input.models }),
+    ...(input.independent_reviewer === undefined
+      ? {}
+      : { independentReviewer: input.independent_reviewer }),
+  };
+  let draft: AgentPersonaDraftRequest;
+  if (input.mode === "create") {
+    const { displayName, description, instructions, access, modelRoute } = fields;
+    if (
+      displayName === undefined ||
+      description === undefined ||
+      instructions === undefined ||
+      access === undefined ||
+      modelRoute === undefined
+    )
+      return yield* stateError(
+        "A new persona needs display_name, description, instructions, access and models.",
+        "Retry j5_persona propose with mode create and every one of them.",
+      );
+    draft = {
+      mode: "create",
+      personaId: input.persona_id,
+      fields: { ...fields, displayName, description, instructions, access, modelRoute },
+    };
+  } else {
+    if (input.expected_digest === undefined)
+      return yield* stateError(
+        "An edit needs expected_digest, from the j5_persona read you drafted it from.",
+        "Call j5_persona read, then retry j5_persona propose with its digest.",
+      );
+    draft = {
+      mode: "edit",
+      personaId: input.persona_id,
+      expectedDigest: input.expected_digest,
+      changes: fields,
+    };
+  }
+  const result = yield* (yield* AgentPersonaDrafts)
+    .propose({ proposerParticipantId, proposerThreadId: scope.thread.threadId, draft })
+    .pipe(
+      Effect.mapError((error) =>
+        stateError(error.message, "Fix the draft and retry j5_persona propose."),
+      ),
+    );
+  return {
+    draft_id: result.draftId,
+    summary: result.summary,
+    warnings: result.warnings,
+    next: personaDraftNext(result.draftId),
+  };
 });
 
 const handlers = {
@@ -365,7 +520,7 @@ const handlers = {
                     Effect.mapError((error) =>
                       stateError(
                         error.message,
-                        "Check the draft_id from j5_propose_persona and retry.",
+                        "Check the draft_id from j5_persona propose and retry.",
                       ),
                     ),
                   )
@@ -402,7 +557,7 @@ const handlers = {
           .authorizeAsk({ draftId: personaDraftId, askerParticipantId: callerParticipantId })
           .pipe(
             Effect.mapError((error) =>
-              stateError(error.message, "Check the draft_id from j5_propose_persona and retry."),
+              stateError(error.message, "Check the draft_id from j5_persona propose and retry."),
             ),
           );
       }
@@ -923,150 +1078,23 @@ const handlers = {
         return projectCrewProposal(outcome, scope);
       }).pipe(Effect.mapError(failure)),
   ),
-  j5_read_persona: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const current = yield* (yield* makeAgentPersonaLibrary)
-        .catalog()
-        .pipe(
-          Effect.mapError((error) =>
-            stateError(
-              `The persona library cannot be read: ${error.message}`,
-              "Ask the user to fix the persona library in Settings → Agent Setup, then retry j5_read_persona.",
-            ),
-          ),
-        );
-      const definition = current.definitions.find(({ id }) => id === input.persona_id);
-      if (definition === undefined)
-        return yield* stateError(
-          current.removedSources.some(({ id }) => id === input.persona_id)
-            ? `${input.persona_id} is removed in this environment.`
-            : `There is no persona ${input.persona_id} here.`,
-          "Check j5_list_personas for the personas you can read; only an Owner restores a removed one, in Settings → Agent Setup.",
-        );
-      const imported = current.importedIds.includes(definition.id);
-      return {
-        id: definition.id,
-        yaml: definitionYaml(definition),
-        digest: definitionDigest(definition),
-        origin: imported ? ("imported" as const) : ("folder" as const),
-        folder_file: current.sourcePaths.get(definition.id) ?? null,
-        overrides_folder: imported && current.sourcePaths.has(definition.id),
-        disabled: current.disabledIds.includes(definition.id),
-      };
-    }).pipe(Effect.mapError(failure)),
-  ),
-  j5_propose_persona: actsAsThreadCaller(
-    "j5_propose_persona",
-    "An outside agent cannot ask the person, so it cannot have a persona draft saved; tell the person what to change in Settings → Agent Setup.",
-    (input, scope) =>
+  j5_persona: McpToolAccess.either(
+    (input: J5PersonaInput) => input.action !== "propose",
+    McpToolAccess.reads((input: J5PersonaInput) =>
       Effect.gen(function* () {
-        const proposerParticipantId = yield* (yield* A2AHomeRegistrar)
-          .getHomeForThread(scope.thread.threadId)
-          .pipe(
-            Effect.map((home) => home.participantId),
-            Effect.catchTags({
-              A2AHomeNotFoundError: () =>
-                Effect.succeed(participantIdForThread(scope.thread.threadId)),
-            }),
-          );
-        const fields = {
-          ...(input.display_name === undefined ? {} : { displayName: input.display_name }),
-          ...(input.description === undefined ? {} : { description: input.description }),
-          ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
-          ...(input.access === undefined ? {} : { access: input.access }),
-          ...(input.models === undefined ? {} : { modelRoute: input.models }),
-          ...(input.independent_reviewer === undefined
-            ? {}
-            : { independentReviewer: input.independent_reviewer }),
-        };
-        let draft: AgentPersonaDraftRequest;
-        if (input.mode === "create") {
-          const { displayName, description, instructions, access, modelRoute } = fields;
-          if (
-            displayName === undefined ||
-            description === undefined ||
-            instructions === undefined ||
-            access === undefined ||
-            modelRoute === undefined
-          )
-            return yield* stateError(
-              "A new persona needs display_name, description, instructions, access and models.",
-              "Retry j5_propose_persona with mode create and every one of them.",
-            );
-          draft = {
-            mode: "create",
-            personaId: input.persona_id,
-            fields: { ...fields, displayName, description, instructions, access, modelRoute },
-          };
-        } else {
-          if (input.expected_digest === undefined)
-            return yield* stateError(
-              "An edit needs expected_digest, from the j5_read_persona you drafted it from.",
-              "Call j5_read_persona, then retry j5_propose_persona with its digest.",
-            );
-          draft = {
-            mode: "edit",
-            personaId: input.persona_id,
-            expectedDigest: input.expected_digest,
-            changes: fields,
-          };
-        }
-        const result = yield* (yield* AgentPersonaDrafts)
-          .propose({ proposerParticipantId, proposerThreadId: scope.thread.threadId, draft })
-          .pipe(
-            Effect.mapError((error) =>
-              stateError(error.message, "Fix the draft and retry j5_propose_persona."),
-            ),
-          );
-        return { draft_id: result.draftId, summary: result.summary, warnings: result.warnings };
+        if (input.action === "read") return yield* readPersona(input.persona_id);
+        return yield* listPersonas;
       }).pipe(Effect.mapError(failure)),
-  ),
-  j5_list_personas: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const library = yield* makeAgentPersonaLibrary;
-      const current = yield* library
-        .catalog()
-        .pipe(
-          Effect.mapError((error) =>
-            stateError(
-              `The persona library cannot be read: ${error.message}`,
-              "Ask the user to fix the persona library in Settings → Agent Setup, then retry j5_list_personas.",
-            ),
-          ),
-        );
-      const providers = yield* (yield* ProviderRegistry).getProviders;
-      const disabled = new Set(current.disabledIds);
-      const catalog = buildAgentPersonaCatalog(
-        providers,
-        current.definitions,
-        yield* Clock.currentTimeMillis,
-      );
-      return {
-        diagnostics: current.diagnostics,
-        personas: catalog.personas.map((persona) => {
-          const isDisabled = disabled.has(persona.personaId);
-          const available = !isDisabled && persona.availability.status === "available";
-          return {
-            id: persona.personaId,
-            display_name: persona.displayName,
-            description: persona.description,
-            access: persona.defaultAuthorityPolicy,
-            independent_reviewer: persona.independentReviewer === true,
-            availability: isDisabled
-              ? ("disabled" as const)
-              : available
-                ? ("available" as const)
-                : ("blocked" as const),
-            entries: persona.modelEntries ?? [],
-            selected_entry_index:
-              persona.availability.status === "available" && !isDisabled
-                ? (persona.availability.resolvedEntryIndex ??
-                  (persona.availability.resolvedRoute === "primary" ? 0 : 1))
-                : null,
-          };
-        }),
-      };
-    }).pipe(Effect.mapError(failure)),
+    ),
+    actsAsThreadCaller(
+      "j5_persona propose",
+      "An outside agent cannot ask the person, so it cannot have a persona draft saved; tell the person what to change in Settings → Agent Setup.",
+      (input: J5PersonaInput, scope) =>
+        (input.action === "propose"
+          ? proposePersona(input, scope)
+          : stateError("Not a draft.", "Retry j5_persona with action propose.")
+        ).pipe(Effect.mapError(failure)),
+    ),
   ),
   j5_stop_crew: actsAsThreadCaller(
     "j5_stop_crew",

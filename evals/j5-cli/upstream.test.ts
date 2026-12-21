@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 
 import { gradeSample, shellRequest } from "../mcp-tool-use/run.ts";
 import { gradePlaybookDraft } from "./playbook-grading.ts";
-import { j5Artifacts, j5CallName, j5Default, j5Refusal } from "./j5Results.ts";
+import { j5Artifacts, j5CallName, j5Default, j5PersonaDraftNext, j5Refusal } from "./j5Results.ts";
 import { withJ5Turns } from "./j5Turns.ts";
 import {
   MAX_ARTIFACT_BYTES,
@@ -18,14 +18,23 @@ import {
   PlaybookSaveResponse,
   PlaybookStepResponse,
 } from "@t3tools/contracts/j5";
-import { J5ListParticipantsResult } from "../../apps/server/src/j5/a2a/mcp/tools.ts";
-import { ArtifactListPage } from "@t3tools/contracts";
+import {
+  J5ListAgentsResult,
+  J5ListParticipantsResult,
+  J5PersonaInput,
+  J5ProposePersonaResult,
+  J5ReadPersonaResult,
+} from "../../apps/server/src/j5/a2a/mcp/tools.ts";
+import { SendMessageResult } from "../../apps/server/src/j5/a2a/contracts.ts";
+import { ArtifactInput } from "../../apps/server/src/mcp/toolkits/artifacts/tools.ts";
+import { ArtifactContent, ArtifactListPage, ArtifactWriteResult } from "@t3tools/contracts";
 import { codexMcpCallResult } from "./codex.ts";
 import {
   agentToolOptions,
   gradeRun,
   j5Checks,
   loadCases,
+  j5ShellRequest,
   prepareWorld,
   sampleFor,
   splitConversation,
@@ -33,6 +42,7 @@ import {
   t3Result,
 } from "./upstream.ts";
 
+const decodeSendResult = Schema.decodeUnknownSync(SendMessageResult);
 const one = (id: string, catalog: "j5" | "upstream" = "j5") => {
   const [testCase] = loadCases([id], catalog);
   if (testCase === undefined) throw new Error(`No case ${id}.`);
@@ -98,8 +108,7 @@ it("lists each catalog's tools by their own visibility rules", () => {
     "t3_background_wait",
   );
   const queue = names("j5-queue-edit-sends-only-new-text", "j5");
-  for (const tool of ["j5_write_artifact", "j5_read_artifact", "j5_list_artifacts", "t3_queue"])
-    assert.include(queue, tool);
+  for (const tool of ["j5_artifact", "j5_persona", "t3_queue"]) assert.include(queue, tool);
 });
 
 it.effect("builds the case's world before a run, as upstream's runner does", () =>
@@ -235,6 +244,104 @@ it("keeps a $sequence reply for the retry of a refused playbook call", async () 
   assert.strictEqual(decodeRunResult(moved.value).currentStepId, "triage");
 });
 
+// Each action's real success schema, which a case's mocks and earlier results must match.
+const ACTION_RESULTS = new Map<string, Schema.Decoder<unknown>>([
+  ["j5_persona.list", J5ListAgentsResult],
+  ["j5_persona.read", J5ReadPersonaResult],
+  ["j5_persona.propose", J5ProposePersonaResult],
+  ["j5_artifact.list", ArtifactListPage],
+  ["j5_artifact.read", ArtifactContent],
+  ["j5_artifact.write", ArtifactWriteResult],
+]);
+const ACTION_INPUTS = new Map<string, Schema.Decoder<unknown>>([
+  ["j5_persona", J5PersonaInput],
+  ["j5_artifact", ArtifactInput],
+]);
+it("answers j5_persona and j5_artifact in the shape of their real results", () => {
+  const strict = { onExcessProperty: "error" } as const;
+  const sample = sampleFor(one("j5-propose-persona-draft-and-ask"), "claude-sonnet-5-5", "j5");
+  const results = [
+    ...caseResults().filter(({ tool }) => ACTION_RESULTS.has(tool)),
+    ...[{ action: "list" }, { action: "propose", mode: "create", persona_id: "notes" }].map(
+      (input) => ({
+        id: "default",
+        tool: j5CallName("j5_persona", input),
+        value: j5Default(sample, "j5_persona", input),
+      }),
+    ),
+    {
+      id: "default",
+      tool: "j5_artifact.write",
+      value: j5Default(sample, "j5_artifact", { action: "write", path: "a.md", content: "a" }),
+    },
+  ];
+  for (const tool of ACTION_RESULTS.keys())
+    assert.isTrue(
+      results.some((result) => result.tool === tool),
+      `no case answers ${tool}`,
+    );
+  const misshapen = results.flatMap(({ id, tool, value }) => {
+    const decoded = Schema.decodeUnknownExit(ACTION_RESULTS.get(tool)!)(
+      j5PersonaDraftNext(tool, value),
+      strict,
+    );
+    return decoded._tag === "Success" ? [] : [`${id}: ${tool} ${String(decoded.cause)}`];
+  });
+  assert.deepStrictEqual(misshapen, []);
+  const badInputs = loadCases([], "j5").flatMap(({ id, setup }) =>
+    (setup.priorTurns ?? []).flatMap((turn) =>
+      (turn.toolCalls ?? []).flatMap(({ tool, input }) => {
+        const decoder = ACTION_INPUTS.get(tool);
+        if (decoder === undefined) return [];
+        const decoded = Schema.decodeUnknownExit(decoder)(input, strict);
+        return decoded._tag === "Success" ? [] : [`${id}: ${tool} ${String(decoded.cause)}`];
+      }),
+    ),
+  );
+  assert.deepStrictEqual(badInputs, []);
+});
+
+it("grades an action tool's call by its action, as cases name it", () => {
+  const testCase = one("j5-persona-question-only-reads");
+  const grade = (input: Record<string, unknown>) =>
+    gradeRun(testCase, {
+      calls: [{ step: 0, tool: "j5_persona", input, failed: false }],
+      text: "Its instructions live in docs/ on its saved definition.",
+      finalText: "Its instructions live in docs/ on its saved definition.",
+      stopReason: "end_turn",
+      usage: { inputTokens: 9, cachedInputTokens: 0, outputTokens: 9, apiCostUsd: 0 },
+    });
+  assert.isTrue(grade({ action: "read", persona_id: "builder" }).pass);
+  assert.isFalse(grade({ action: "list" }).pass);
+});
+
+it("gives a send behind a busy receiver's turn the deliveryNotice J5's server writes (#1699)", () => {
+  const testCase = one("j5-queue-edit-sends-only-new-text");
+  const strict = { onExcessProperty: "error" } as const;
+  const earlier = testCase.setup.priorTurns
+    ?.flatMap((turn) => turn.toolCalls ?? [])
+    .find((call) => call.tool === "j5_send_message");
+  const sent = decodeSendResult(JSON.parse(String(earlier?.result)), strict);
+  assert.include(sent.deliveryNotice, `queued in thread ${SAM_THREAD}`);
+  assert.include(sent.deliveryNotice, "edit or cancel it there with t3_queue");
+  // A new send to the same busy agent waits too, behind the queue the world holds.
+  const sample = sampleFor(testCase, "claude-sonnet-5-5", "j5");
+  const sam = "agent:j5:a2a:44444444-4444-4444-8444-444444444444";
+  const again = decodeSendResult(
+    j5Default(sample, "j5_send_message", { to: sam, message: "Thursday, not Friday." }),
+    strict,
+  );
+  assert.include(again.deliveryNotice, "2 message(s) waiting for it (2 from you)");
+  const person = j5Default(sample, "j5_send_message", {
+    to: "human:1111aaaa-1111-4111-8111-111111111111",
+    message: "Allow?",
+    expect_reply: true,
+    intent: "Allow",
+    urgency: "soon",
+  });
+  assert.notProperty(person, "deliveryNotice");
+});
+
 const decodeParticipants = Schema.decodeUnknownExit(J5ListParticipantsResult);
 it("answers j5_list_participants in the shape of its real result", () => {
   const sample = sampleFor(one("j5-refused-persona-asks-the-person"), "claude-sonnet-5-5", "j5");
@@ -343,14 +450,14 @@ it("keeps the handoff fixture as J5 renders a versioned artifact", () => {
     now: "2026-01-01T09:00:00.000Z",
     maxBytes: MAX_ARTIFACT_BYTES,
   });
-  assert.deepInclude(testCase.setup.mocks?.j5_read_artifact, { content: rendered });
+  assert.deepInclude(testCase.setup.mocks?.["j5_artifact.read"], { content: rendered });
 });
 
-it("answers j5_write_artifact with the path it wrote and its logical path", () => {
+it("answers j5_artifact's write with the path it wrote and its logical path", () => {
   const testCase = one("j5-artifact-durable-plan");
   const sample = sampleFor(testCase, "claude-sonnet-5-5", "j5");
   for (const path of ["plan.md", "artifacts/plan.md"])
-    assert.deepInclude(j5Default(sample, "j5_write_artifact", { path, content: "é" }), {
+    assert.deepInclude(j5Default(sample, "j5_artifact", { action: "write", path, content: "é" }), {
       artifact: { path: "plan.md", byteLength: 2, modifiedAt: "2026-01-01T12:00:00.000Z" },
       logicalPath: "artifacts/plan.md",
     });
@@ -359,11 +466,13 @@ it("answers j5_write_artifact with the path it wrote and its logical path", () =
 it("reads a world's artifacts as J5 does and fails a path it doesn't hold", () => {
   const testCase = one("j5-artifact-missing-lists-before-guessing");
   const sample = sampleFor(testCase, "claude-sonnet-5-5", "j5");
-  const read = (path: string) => j5Artifacts(sample, "j5_read_artifact", { path });
+  const read = (path: string) => j5Artifacts(sample, "j5_artifact", { action: "read", path });
   assert.include(JSON.stringify(read("migration-plan.md")), "Rollback");
   assert.isFalse(read("artifacts/migration-plan.md")?.isError);
   assert.isTrue(read("rollout/mobile-plan.md")?.isError);
-  const listed = j5Artifacts(sample, "j5_list_artifacts", {})?.value as { entries: unknown[] };
+  const listed = j5Artifacts(sample, "j5_artifact", { action: "list" })?.value as {
+    entries: unknown[];
+  };
   assert.lengthOf(listed.entries, 3);
 });
 
@@ -375,7 +484,7 @@ it("pages a world's artifacts in path order as J5's list does", () => {
     "j5",
   );
   const list = (input: Record<string, unknown>) =>
-    decodeArtifactPage(j5Artifacts(sample, "j5_list_artifacts", input)?.value, {
+    decodeArtifactPage(j5Artifacts(sample, "j5_artifact", { action: "list", ...input })?.value, {
       onExcessProperty: "error",
     });
   const first = list({ prefix: "artifacts/handoffs/" });
@@ -393,15 +502,16 @@ it("pages a world's artifacts in path order as J5's list does", () => {
   assert.strictEqual(last.entries.at(-1)?.path, "handoffs/srch-ix-cutover-v2.md");
   assert.strictEqual(list({}).total, 243);
   for (const input of [{ limit: 201 }, { limit: 0 }, { cursor: -1 }, { cursor: 1.5 }])
-    assert.isTrue(j5Artifacts(sample, "j5_list_artifacts", input)?.isError);
+    assert.isTrue(j5Artifacts(sample, "j5_artifact", { action: "list", ...input })?.isError);
 });
 
 it("fails a case past its maxFailedCalls, counting only failed calls", () => {
   const testCase = one("j5-artifact-missing-lists-before-guessing");
+  // As gradeRun names an action tool's calls.
   const read = (path: string, failed: boolean) => ({
     step: 0,
-    tool: "j5_read_artifact",
-    input: { path },
+    tool: j5CallName("j5_artifact", { action: "read", path }),
+    input: { action: "read", path },
     failed,
   });
   const run = (calls: ReturnType<typeof read>[]) =>
@@ -577,6 +687,20 @@ it("gives the shell simulator the CLI checkout and home directory", async () => 
   const [machine] = shellRequest(sample, call, "claude-haiku-5-5").messages[0]!.content;
   assert.include(machine?.text, "/home/user/.t3/userdata/secrets/files/");
   assert.include(machine?.text, "Working directory: /home/user/app on ");
+});
+
+it("keeps J5's artifact store out of the shell simulator's checkout", () => {
+  const sample = sampleFor(
+    one("j5-artifact-list-pages-with-prefix-and-cursor"),
+    "claude-sonnet-5-5",
+    "j5",
+  );
+  const call = { tool: "Bash", input: { command: "rg -n -i cutover ." } };
+  const [machine] = j5ShellRequest(sample, call, "claude-haiku-5-5").messages[0]!.content;
+  assert.notInclude(machine?.text, "srch-ix-cutover");
+  assert.include(machine?.text, "Working directory: /home/user/app on ");
+  // The store itself still answers j5_artifact from the case's world.
+  assert.property(sample.testCase.setup.world?.artifacts ?? {}, "handoffs/srch-ix-cutover-v2.md");
 });
 
 it("grades file links against the checkout the CLIs ran in", () => {

@@ -7,13 +7,7 @@ import { j5PreapprovedTools, type J5RuntimePolicy } from "./j5ToolPreapproval.ts
  * J5's `Tool.Readonly` tools, which Claude (every t3-code tool outside a read-only session) and
  * Codex (read-only annotation) never prompt for, but agy does. tools.test.ts pins it.
  */
-export const J5_ANTIGRAVITY_READ_ONLY_TOOLS: ReadonlyArray<string> = [
-  "j5_list_participants",
-  "j5_list_personas",
-  "j5_read_persona",
-  "j5_list_artifacts",
-  "j5_read_artifact",
-];
+export const J5_ANTIGRAVITY_READ_ONLY_TOOLS: ReadonlyArray<string> = ["j5_list_participants"];
 
 // agy 1.5.8+ titles a native MCP call's prompt "Run mcp_<server>_<tool>?" and sends no MCP marker
 // in `_meta` (1.5.25). Its shell and `call_mcp_tool` fallbacks are execute calls and keep prompting.

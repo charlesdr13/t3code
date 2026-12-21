@@ -5,10 +5,7 @@
     "j5_clear_own_ask",
     "j5_crew_seat",
     "j5_list_participants",
-    "j5_list_personas",
     "j5_propose_crew",
-    "j5_propose_persona",
-    "j5_read_persona",
     "j5_request_crew_member",
     "j5_send_message",
     "j5_spawn_agent",
@@ -65,55 +62,132 @@
       "expect": "run_not_found"
     },
     {
-      "tool": "j5_list_artifacts",
-      "id": "page",
+      "tool": "j5_artifact",
+      "id": "list-page",
       "label": "List notes",
-      "input": { "prefix": "notes/", "limit": 1 },
+      "input": {
+        "action": "list",
+        "prefix": "notes/",
+        "limit": 1
+      },
       "expect": "success"
     },
     {
-      "tool": "j5_list_artifacts",
-      "id": "empty",
+      "tool": "j5_artifact",
+      "id": "list-empty",
       "label": "No matches",
-      "input": { "prefix": "drafts/" },
+      "input": {
+        "action": "list",
+        "prefix": "drafts/"
+      },
       "expect": "success"
     },
     {
-      "tool": "j5_list_artifacts",
-      "id": "denied",
+      "tool": "j5_artifact",
+      "id": "list-denied",
       "label": "No artifact access",
-      "input": {},
+      "input": {
+        "action": "list"
+      },
       "fixture": "denied",
       "expect": "capability_denied"
     },
     {
-      "tool": "j5_read_artifact",
+      "tool": "j5_artifact",
       "id": "read",
       "label": "Read a note",
-      "input": { "path": "notes/brief.md" },
+      "input": {
+        "action": "read",
+        "path": "notes/brief.md"
+      },
       "expect": "success"
     },
     {
-      "tool": "j5_read_artifact",
-      "id": "missing",
+      "tool": "j5_artifact",
+      "id": "read-missing",
       "label": "Missing file",
-      "input": { "path": "notes/missing.md" },
+      "input": {
+        "action": "read",
+        "path": "notes/missing.md"
+      },
       "expect": "operation_failed"
     },
     {
-      "tool": "j5_write_artifact",
+      "tool": "j5_artifact",
       "id": "write",
       "label": "Save a note",
-      "input": { "path": "notes/plan.md", "content": "Check the draft." },
+      "input": {
+        "action": "write",
+        "path": "notes/plan.md",
+        "content": "Check the draft."
+      },
       "expect": "success"
     },
     {
-      "tool": "j5_write_artifact",
-      "id": "denied",
+      "tool": "j5_artifact",
+      "id": "write-denied",
       "label": "No artifact access",
-      "input": { "path": "notes/plan.md", "content": "Check the draft." },
+      "input": {
+        "action": "write",
+        "path": "notes/plan.md",
+        "content": "Check the draft."
+      },
       "fixture": "denied",
       "expect": "capability_denied"
+    },
+    {
+      "tool": "j5_persona",
+      "id": "list",
+      "label": "List personas",
+      "input": {
+        "action": "list"
+      },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_persona",
+      "id": "read",
+      "label": "Read a persona",
+      "input": {
+        "action": "read",
+        "persona_id": "release-writer"
+      },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_persona",
+      "id": "read-missing",
+      "label": "Missing persona",
+      "input": {
+        "action": "read",
+        "persona_id": "deploy-bot"
+      },
+      "expect": "J5AgentToolStateError"
+    },
+    {
+      "tool": "j5_persona",
+      "id": "propose",
+      "label": "Draft a persona",
+      "input": {
+        "action": "propose",
+        "mode": "edit",
+        "persona_id": "release-writer",
+        "expected_digest": "0000",
+        "description": "Drafts release notes, briefly."
+      },
+      "expect": "success"
+    },
+    {
+      "tool": "j5_persona",
+      "id": "propose-incomplete",
+      "label": "Incomplete new persona",
+      "input": {
+        "action": "propose",
+        "mode": "create",
+        "persona_id": "notes-bot",
+        "display_name": "Notes Bot"
+      },
+      "expect": "J5AgentToolStateError"
     }
   ]
 }

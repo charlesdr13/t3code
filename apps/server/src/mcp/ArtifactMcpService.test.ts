@@ -133,7 +133,7 @@ describe("ArtifactMcpService", () => {
       assert.deepStrictEqual(paths(last), paths({ entries: entries.slice(300) }));
       assert.equal(last.next_cursor, null);
 
-      // The logical `artifacts/` form an agent got from j5_write_artifact narrows the same way.
+      // The logical `artifacts/` form an agent got from a j5_artifact write narrows the same way.
       for (const prefix of ["test-reports/", "artifacts/test-reports/"]) {
         const reports = yield* service.list(invocation, { prefix, cursor: 150, limit: 20 });
         assert.deepStrictEqual(paths(reports), paths(last));

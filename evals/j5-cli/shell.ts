@@ -8,9 +8,9 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { cannedOutput, shellRequest } from "../mcp-tool-use/run.ts";
+import { cannedOutput } from "../mcp-tool-use/run.ts";
 import { CLAUDE_BINARY, query } from "./sdk.ts";
-import type { Sample } from "./upstream.ts";
+import { j5ShellRequest, type Sample } from "./upstream.ts";
 import { addClaudeResult, emptyUsage, shellUsage } from "./usage.ts";
 
 const SIM_DIR = "/tmp/eval-sim";
@@ -20,7 +20,7 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 
 /** Asks the simulator for one call's output, with upstream's prompt and reply schema. */
 const simulateOutput = async (sample: Sample, call: { tool: string; input: unknown }) => {
-  const body = shellRequest(sample, call, SHELL_MODEL);
+  const body = j5ShellRequest(sample, call, SHELL_MODEL);
   const prompt = body.messages[0]!.content.map((block) => String(block.text)).join("\n\n");
   let output = "";
   for await (const message of query({

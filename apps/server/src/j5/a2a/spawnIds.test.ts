@@ -60,7 +60,7 @@ it("gives custom seats direct result and concern reporting without a mandatory a
   assert.include(text, "A direct result is sufficient");
   assert.include(text, `<seat_instructions>\n${crew.seatInstructions}\n</seat_instructions>`);
   assert.notInclude(text, "<seat_obligation>");
-  assert.notInclude(text, "j5_write_artifact");
+  assert.notInclude(text, "j5_artifact");
 });
 
 it("has members run their own review loops and reach the Captain only for a pass, a blocker or a disagreement", () => {
@@ -84,7 +84,7 @@ it("lets a seat coordinate without waiting for an artifact and owes no file of i
   const text = spawnFirstTurnText({ ...identity, crew });
   assert.include(text, "do not wait for an artifact or coordination approval");
   assert.notInclude(text, "seat_obligation");
-  assert.notInclude(text, "j5_write_artifact");
+  assert.notInclude(text, "j5_artifact");
   assert.notInclude(text, "a chat message is not a delivery");
 });
 

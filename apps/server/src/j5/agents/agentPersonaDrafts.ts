@@ -61,6 +61,10 @@ const folderOverrideWarnings = (folderPath: string) => [
   "To get the team version back: remove the override, then restore the team persona, both in Settings → Agent Setup.",
 ];
 
+/** The next step a draft's result gives: only an ask carrying it can get it saved. */
+export const personaDraftNext = (draftId: string) =>
+  `To save it, ask the person with j5_send_message (expect_reply=true, persona_draft_id="${draftId}") in a new ask: only an Owner's Save persona button on that ask saves it, and a typed reply asks for changes you draft again. A Crew member sends the draft_id to its Captain, who asks.`;
+
 /** The fixed reply "Save persona" answers an ask with. */
 export const savedPersonaReply = (draft: { readonly mode: string; readonly personaId: string }) =>
   draft.mode === "create"
@@ -338,7 +342,7 @@ export const makeAgentPersonaDrafts = Effect.fn("j5.agents.personaDrafts.make")(
       if (draft.mode === "create") {
         if (personaIdInUse(current, draft.personaId))
           return yield* refuse(
-            `A persona with the id ${draft.personaId} already exists here. Choose another id, or read it with j5_read_persona and propose an edit.`,
+            `A persona with the id ${draft.personaId} already exists here. Choose another id, or read it with j5_persona read and propose an edit.`,
           );
         const decoded = yield* decodeCreate({ id: draft.personaId, ...draft.fields }).pipe(
           Effect.mapError(invalid),
@@ -357,11 +361,11 @@ export const makeAgentPersonaDrafts = Effect.fn("j5.agents.personaDrafts.make")(
           return yield* refuse(
             current.removedSources.some(({ id }) => id === draft.personaId)
               ? `${draft.personaId} is removed in this environment, and only an Owner restores it, in Settings → Agent Setup.`
-              : `There is no persona ${draft.personaId} here. Check j5_list_personas.`,
+              : `There is no persona ${draft.personaId} here. Check j5_persona list.`,
           );
         if (definitionDigest(original) !== draft.expectedDigest)
           return yield* refuse(
-            `${draft.personaId} changed since you read it. Read it again with j5_read_persona and draft the change on the new version.`,
+            `${draft.personaId} changed since you read it. Read it again with j5_persona read and draft the change on the new version.`,
           );
         const access = agentPersonaAccess(original);
         if (access === undefined)

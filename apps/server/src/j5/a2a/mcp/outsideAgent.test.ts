@@ -30,6 +30,7 @@ import { OrchestratorMcpService } from "../../../mcp/OrchestratorMcpService.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ProjectService } from "../../../project/ProjectService.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { PlaybookCrewRelay } from "../../playbooks/PlaybookCrewRelay.ts";
 import { PlaybookStore } from "../../playbooks/PlaybookStore.ts";
 import { AgentCrewInstanceService } from "../AgentCrewInstanceService.ts";
@@ -173,6 +174,7 @@ const makeLayer = () => {
     }),
     peerDirectoryNoneLayer,
     Layer.mock(PeerRegistryService)({}),
+    Layer.mock(ProviderRegistry)({}),
     serverConfigLayer,
     Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
   );
@@ -435,8 +437,13 @@ it.effect("keeps thread-only tools refused for an outside agent, naming what it 
       ],
       // Saving a persona is the Owner's, on an ask only a thread agent can send.
       [
-        "j5_propose_persona",
-        { mode: "edit", persona_id: "reviewer", expected_digest: "0".repeat(64) },
+        "j5_persona",
+        {
+          action: "propose",
+          mode: "edit",
+          persona_id: "reviewer",
+          expected_digest: "0".repeat(64),
+        },
         "cannot ask the person",
       ],
       [

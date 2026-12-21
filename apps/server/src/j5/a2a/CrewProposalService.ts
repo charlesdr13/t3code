@@ -367,7 +367,7 @@ export const layer = Layer.effect(
       if (seats.length === 0)
         return yield* new CrewProposalRequestError({
           detail: "A crew request needs at least one seat.",
-          nextStep: "Call j5_list_personas, then propose seats with a reason each.",
+          nextStep: "Call j5_persona list, then propose seats with a reason each.",
         });
       // The MCP schema already bounds a Captain's seats; the human's card submits the same shape
       // through HTTP, so every door meets the rule here rather than surfacing a storage error.
