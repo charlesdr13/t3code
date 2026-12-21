@@ -1,0 +1,36 @@
+name: Publish agent text
+on:
+  workflow_run:
+    workflows: [J5 agent text capture]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Jacksondr5/j5code' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/j5-agent-text-capture.yml'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Serialize updates for this source branch. Different PRs must never cancel
+    # one another's pending publication. The writer retries non-fast-forwards.
+    concurrency:
+      group: agent-text-publish-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Publish validated data from the completed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # On workflow_run GITHUB_SHA is the trusted default branch commit.
+          # No PR checkout, package install, caches, or artifact extraction.
+          gh api "repos/$GITHUB_REPOSITORY/contents/scripts/j5/agent_text/publish.py?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/publish.py"
+          python3 -I "$RUNNER_TEMP/publish.py"

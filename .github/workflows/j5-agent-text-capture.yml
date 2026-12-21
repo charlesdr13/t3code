@@ -1,0 +1,57 @@
+name: J5 agent text capture
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j5-agent-text-capture-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+jobs:
+  capture:
+    if: github.repository == 'Jacksondr5/j5code'
+    name: Capture agent text
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Resolve the merge base and prepare both revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$TARGET...$HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          # Public, shallow fetch. No checkout credentials, submodules or gitlink cleanup.
+          git init source
+          git -C source fetch --no-tags --depth=1 https://github.com/Jacksondr5/j5code.git "$GITHUB_SHA" "$base" "$HEAD_SHA"
+          git -C source worktree add --detach ../before "$base"
+          git -C source worktree add --detach ../after "$HEAD_SHA"
+          # Use the merge ref's harness even if the PR predates it.
+          git -C source archive "$GITHUB_SHA" apps/server/scripts/j5/agent-text scripts/j5/agent_text .nvmrc | tar -x
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Capture with each revision's own dependencies and validate the payload
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          for side in before after; do
+            (cd "$side" && pnpm install --frozen-lockfile --ignore-scripts --filter t3... --filter @t3tools/monorepo)
+          done
+          node apps/server/scripts/j5/agent-text/capture.mjs "$PR_NUMBER" before after review.json
+          python3 scripts/j5/agent_text/publish_test.py
+          python3 scripts/j5/agent_text/publish.py --validate review.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-text-${{ github.run_attempt }}
+          path: review.json
+          if-no-files-found: error
+          retention-days: 3
