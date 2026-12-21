@@ -24,7 +24,14 @@ import { makePlaybookStoreForTests } from "../../../src/j5/playbooks/testFixture
 import { stringify as toYaml } from "yaml";
 import { BUILT_IN_AGENT_PERSONAS } from "../../../src/j5/agents/agentPersonas.ts";
 import { AgentPersonaDrafts } from "../../../src/j5/agents/agentPersonaDrafts.ts";
-import { A2AHomeNotFoundError, A2AHomeRegistrar } from "../../../src/j5/a2a/HomeRegistrar.ts";
+import * as Crews from "../../../src/j5/a2a/AgentCrewInstanceService.ts";
+import {
+  A2AHomeNotFoundError,
+  A2AHomeRegistrar,
+  participantIdForThread,
+} from "../../../src/j5/a2a/HomeRegistrar.ts";
+import { LinkSessionService } from "../../../src/j5/a2a/LinkSessionService.ts";
+import { PeerRegistryService } from "../../../src/j5/a2a/PeerRegistryService.ts";
 import { ProviderRegistry } from "../../../src/provider/ProviderRegistry.ts";
 
 const files = new Map([
@@ -98,6 +105,24 @@ steps:
     );
     // Runs live in J5's ledger tables.
     yield* runJ5A2AMigrations();
+    const captain = {
+      environmentId: "environment:owner",
+      threadId: "thread:captain",
+      title: "Captain",
+    };
+    const crews = yield* Crews.AgentCrewInstanceService.pipe(Effect.provide(Crews.layer));
+    yield* crews.recordHostSeat({
+      threadId: "thread:writer",
+      participantId: participantIdForThread("thread:writer"),
+      crewInstanceId: "crew:release",
+      crewDisplayName: "Release notes",
+      seatName: "writer",
+      captainEnvironmentId: captain.environmentId,
+      captainParticipantId: participantIdForThread(captain.threadId),
+      captainThreadId: captain.threadId,
+      roster: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
     const store = yield* makePlaybookStoreForTests;
     const projection = (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id)));
     const threads = Layer.mock(ThreadManagementService)({
@@ -107,6 +132,8 @@ steps:
     });
     const services = Layer.mergeAll(
       threads,
+      Layer.mock(LinkSessionService)({ holderOf: () => Effect.succeed(captain.environmentId) }),
+      Layer.mock(PeerRegistryService)({ get: () => Effect.succeed({ inboundSession: "active" }) }),
       Layer.succeed(PlaybookStore, store),
       Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(A2AHomeRegistrar)({
@@ -130,7 +157,11 @@ steps:
       const registered = registry.get(tool);
       // checkCoverage reports stale examples alongside any missing cases.
       if (!registered) continue;
-      if (!["j5_playbook", "j5_playbook_run", "j5_artifact", "j5_persona"].includes(tool)) {
+      const linked = tool === "j5_playbook_holder";
+      if (
+        !linked &&
+        !["j5_playbook", "j5_playbook_run", "j5_artifact", "j5_persona"].includes(tool)
+      ) {
         throw Error(`${tool}/${id} needs a seeded handler fixture in record.mjs`);
       }
       const dependencies = Layer.mergeAll(
@@ -151,12 +182,22 @@ steps:
         capabilities: new Set(fixture === "denied" ? [] : ["artifacts", "orchestration"]),
         issuedAt: 1,
         requestNamespace: "sample",
-        thread: {
-          threadId: "thread:sample",
-          providerSessionId: "sample",
-          providerInstanceId: "codex",
-        },
-        client: undefined,
+        thread: linked
+          ? undefined
+          : {
+              threadId: "thread:sample",
+              providerSessionId: "sample",
+              providerInstanceId: "codex",
+            },
+        client: linked
+          ? {
+              linked: true,
+              sessionId: "link:release",
+              label: "Release team",
+              access: "full-access",
+              senderThread: captain,
+            }
+          : undefined,
       };
       const reply = yield* toolkit
         .handle(tool, input)
