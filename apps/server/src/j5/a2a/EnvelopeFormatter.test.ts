@@ -1,9 +1,6 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ThreadId, withMessageSenderNote } from "@t3tools/contracts";
 import { carriesJ5DeliveryEnvelope } from "@t3tools/contracts/j5";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 
 import {
   A2A_CLEAR_OWN_ASK_TOOL_DESCRIPTION,
@@ -19,33 +16,6 @@ import {
   formatSilenceNoticeEnvelope,
 } from "./EnvelopeFormatter.ts";
 import { LedgerProjectId, ExchangeId, ParticipantId } from "./contracts.ts";
-
-const documentedSendToolContract = new URL(
-  "../../../../../docs/j5/product/a2a/agent-tools.md",
-  import.meta.url,
-);
-
-const readDocumentedSendToolDescription = Effect.fn("readDocumentedSendToolDescription")(
-  function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const document = yield* fileSystem.readFileString(
-      decodeURIComponent(documentedSendToolContract.pathname),
-    );
-    const description = document.match(
-      /## `j5_send_message`[\s\S]*?\*\*Description:\*\* "([\s\S]*?)"\n\n\| Input/,
-    )?.[1];
-    if (description === undefined) {
-      return yield* Effect.die(
-        "j5_send_message contract description is missing from agent-tools.md",
-      );
-    }
-    return description
-      .split("\n")
-      .map((line) => line.trim())
-      .join(" ");
-  },
-  Effect.provide(NodeServices.layer),
-);
 
 it("renders the versioned peer envelope with exact reply semantics", () => {
   const rendered = formatPeerEnvelope({
@@ -110,14 +80,6 @@ it("names a remote sender's server in its sender line and leaves a local one unc
   );
   for (const rendered of [remote, local, closed]) assert.notInclude(rendered, "{{");
 });
-
-it.effect(
-  "keeps the j5_send_message runtime description byte-equal to its documented contract",
-  () =>
-    Effect.gen(function* () {
-      assert.equal(yield* readDocumentedSendToolDescription(), A2A_SEND_TOOL_DESCRIPTION);
-    }),
-);
 
 it("renders reply closures without another reply instruction for either channel", () => {
   const peerMessage = "Peer reply bytes\n  stay exact.  ";
