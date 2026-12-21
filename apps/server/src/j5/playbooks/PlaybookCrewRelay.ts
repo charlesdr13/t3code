@@ -166,7 +166,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
     if (!landing.targetThreadId || !landing.targetParticipantId || !landing.assignedByParticipantId)
       return result(
         landing,
-        "The recorded holder or assigning owner identity cannot be resolved. Use j5_playbook_assign to take back or reassign this step.",
+        "The recorded holder or assigning owner identity cannot be resolved. Use j5_playbook_run assign to take back or reassign this step.",
       );
     const { step, ...playbook } = yield* store.snapshotStep(run, landing.stepId);
     if (step === null) return result(yield* store.resolveLanding(runId, requestId, "skipped"));
@@ -218,7 +218,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
       if (delivery?.state === "pending" || delivery?.state === "blocked")
         return yield* playbookError(
           "delivery_pending",
-          `The handoff of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending. ${delivery.reason ?? "Retry the handoff."} Use j5_playbook_assign to take back or reassign the step.`,
+          `The handoff of step ${landing.stepId} to ${delivery.participantId ?? "its holder"} is pending. ${delivery.reason ?? "Retry the handoff."} Use j5_playbook_run assign to take back or reassign the step.`,
         );
     }
   });
@@ -244,7 +244,7 @@ export const makePlaybookCrewRelay = Effect.gen(function* () {
         ? {
             ...delivery,
             reason:
-              "The holder has not accepted the notice yet. Retry the handoff or use j5_playbook_assign.",
+              "The holder has not accepted the notice yet. Retry the handoff or use j5_playbook_run assign.",
           }
         : delivery;
     }

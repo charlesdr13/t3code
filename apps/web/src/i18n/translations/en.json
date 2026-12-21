@@ -785,6 +785,7 @@
   "5a249c72377ddc57": "This environment does not report the active run's status.",
   "5b3fb2f0e043a321": "The latest run has no measured completion time.",
   "1ac9db04d4363102": "This environment is unavailable; runtime and activity are not current.",
+  "9d4a2229d5294230": "J5 Code is an unofficial fork of T3 Code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.",
   "ad201867cf88ea59": "Also new, from {product}",
   "f7944121479f6c92": "Projects can span several repositories. Subagents and side chats open beside their thread, and the command palette has the open thread's actions. Settle and snooze work while a machine is offline, and there is much more.",
   "7b3aeff9b8ec73bd": "A better login for your team",
@@ -816,6 +817,7 @@
   "0d1c40d1a4680772": "{environment}: reconnecting…",
   "d73e5cff8278c2d4": "{environment}: offline (showing saved results).",
   "a8ddd10d2d0aa7e9": "{environment}: offline.",
+  "fcc3dcaa252005f9": "{environment}: you can't answer asks here.",
   "fa400a82d826e656": "{environment}: not shared with you.",
   "dc23171dca35c6a0": "{environment}: this server does not provide this J5 feature.",
   "3b007d4c9c1504d1": "{environment}: not shared with you (showing saved results).",
@@ -996,8 +998,9 @@
   "6a7318efb5ede15e": "{count, plural, one {Remove {count} person…} other {Remove {count} people…}}",
   "dfe0d8f4725e0432": "{count, plural, one {Remove {count} person? Everything they reach is taken away, every device paired as them is signed out at once and their unused links stop working. Their messages stay under their name.} other {Remove {count} people? Everything they reach is taken away, every device paired as them is signed out at once and their unused links stop working. Their messages stay under their names.}}",
   "30190dadcfafa988": "Your account couldn't be confirmed, so you can't reach {server} for now.",
-  "bd5ca935a5391a84": "{host} hasn't confirmed {account}, so you can't reach {server} for now.",
-  "c159b93808e2e35d": "{host} hasn't confirmed {account} since {date}, so you can't reach {server} for now.",
+  "8989196445526e70": "{server} couldn't confirm your account with its J5 Connect server, {host}.",
+  "63541f139fa4150c": "{server} couldn't confirm your account with its J5 Connect server, {host}. {account} hasn't been confirmed.",
+  "e41295d4710956a3": "{server} couldn't confirm your account with its J5 Connect server, {host}. {account} hasn't been confirmed since {date}.",
   "157cce583317edfe": "{server} couldn't confirm your account",
   "5e304d7c68c3c67c": "Sign in again to confirm it. If that doesn't work, talk to an owner.",
   "2cf284a7b130b411": "Sign in again",
@@ -13603,6 +13606,43 @@
   "5fb4503cda004688": "No matching playbooks.",
   "f779a72ee1ea05e0": "Choose a project to see its playbooks.",
   "4afec7c7ad25bb11": "No available personas found.",
+  "18776dddf0760f10": [
+    "First time using J5 Code? Open the link printed by ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " on your computer and enter your name when prompted, or use the desktop app."
+  ],
+  "43b5f49469d9d47d": [
+    "To connect this browser, run",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " ",
+    "in a terminal on that computer, using the name you entered. If you use J5 Connect, run",
+    " ",
+    {
+      "t": "span",
+      "i": 3,
+      "c": {
+        "i": 4,
+        "k": "_gt_value_4",
+        "v": "v"
+      }
+    },
+    " ",
+    "with your sign-in email instead."
+  ],
+  "f36f7b3101ec0a4e": "Choose Add pairing link below, then Add environment. Paste the printed Pairing URL into Host.",
   "c9f87c8a36c158ab": "Captain. {title}",
   "e54d1315437e2513": "Crews",
   "4fdb7d341b668e25": "Auto-approve new Crews",

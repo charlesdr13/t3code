@@ -371,17 +371,8 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         "j5_list_artifacts",
         "j5_list_participants",
         "j5_list_personas",
-        "j5_playbook_assign",
-        "j5_playbook_back",
-        "j5_playbook_cancel",
-        "j5_playbook_complete",
-        "j5_playbook_current",
-        "j5_playbook_list",
-        "j5_playbook_next",
-        "j5_playbook_read",
-        "j5_playbook_revise",
-        "j5_playbook_save",
-        "j5_playbook_start",
+        "j5_playbook",
+        "j5_playbook_run",
         "j5_propose_crew",
         "j5_propose_persona",
         "j5_read_artifact",
@@ -583,11 +574,18 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         expect(refused.error.code).toBe(-32602);
         expect(refused.error.message).toBe(`Tool '${name}' not found`);
       }
-      // J5's tools were renamed with a `j5_` prefix and kept no aliases. An agent resumed from
-      // before the rename may still call an old name; it gets the unknown-tool error by name.
+      // J5's tools were renamed with a `j5_` prefix, and the playbook verbs folded into two action
+      // tools, keeping no aliases. An agent resumed from before may still call an old name; it gets
+      // the unknown-tool error by name.
       const j5ToolNames = toolNames.filter((name) => name.startsWith("j5_"));
-      expect(j5ToolNames).toHaveLength(25);
-      for (const [index, name] of j5ToolNames.map((name) => name.slice("j5_".length)).entries()) {
+      expect(j5ToolNames).toHaveLength(16);
+      const retiredPlaybookTools = ["list", "read", "save", "start", "current", "next", "back"]
+        .concat(["assign", "revise", "complete", "cancel"])
+        .map((verb) => `j5_playbook_${verb}`);
+      for (const [index, name] of j5ToolNames
+        .map((name) => name.slice("j5_".length))
+        .concat(retiredPlaybookTools)
+        .entries()) {
         expect(toolNames).not.toContain(name);
         const response = yield* httpClient.post("/mcp", {
           headers: {
@@ -817,8 +815,8 @@ it.effect("offers t3_thread_launch to another environment's link and lets it cal
         "j5_stop_crew",
         "j5_archive_crew",
         "j5_clear_own_ask",
-        "j5_playbook_start",
-        "j5_playbook_list",
+        "j5_playbook",
+        "j5_playbook_run",
         "send_to_user",
         "tool_search",
       ]) {

@@ -697,7 +697,7 @@ jobs:
             then \`j5\`.
           - Command-line server for Windows x64, in PowerShell:
             \`irm https://github.com/Jacksondr5/j5code/releases/latest/download/install.ps1 | iex\`,
-            then \`j5\`. It has no background service on Windows.
+            then \`j5\`. To keep it running, \`j5 service install\` starts it at sign-in as a Task Scheduler task. The Windows service is new and hasn't been tried on a Windows machine yet.
           - \`SHA256SUMS\` covers the archives and both installers.
           - Upgrading a server installed from npm (0.0.43 or earlier)? See docs/j5/user/migrating-to-release-archives.md.
           - ZIP, blockmaps, and update metadata support desktop updates.

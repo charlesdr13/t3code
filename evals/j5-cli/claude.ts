@@ -5,6 +5,7 @@
  * sample resumes; the case's prompt is the live turn.
  */
 import type { PlaybookTrace } from "./playbook-grading.ts";
+import { j5CallName } from "./j5Results.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -193,7 +194,7 @@ export const runClaude = async (
           const call = run.calls.find((entry) => entry.id === block.tool_use_id);
           if (call === undefined) continue;
           call.failed = block.is_error === true;
-          if (call.tool === "j5_playbook_start" && !call.failed) {
+          if (j5CallName(call.tool, call.input) === "j5_playbook.start" && !call.failed) {
             playbookStartOffset ??= run.text.length;
             playbookStartCallCount ??= run.calls.length;
           }

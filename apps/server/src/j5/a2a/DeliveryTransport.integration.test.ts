@@ -5229,7 +5229,7 @@ it.effect(
           acceptedAt: "2026-10-24T00:00:00.000Z",
           event: {
             kind: "message.received",
-            sender: ParticipantId.make("agent:edit-peer-sender"),
+            sender: participantIdForThread(ThreadId.make("thread:edit-peer-sender")),
             receiver: receiver.receiverId,
             exchangeId: null,
             correlationId: CorrelationId.make("correlation:edit:from-peer"),
@@ -5249,11 +5249,15 @@ it.effect(
           },
         });
         yield* worker.drain;
+        const received = yield* queued(deliveryMessageId(fromPeer));
         assert.equal(
-          (yield* queued(deliveryMessageId(fromPeer))).run.status,
+          received.run.status,
           "queued",
           "the peer's message waits in the receiver's queue",
         );
+        // On a Crew seat's first assignment, this makes ThreadLaunch check the seat's own access.
+        assert.equal(received.message.createdBy, "agent");
+        assert.notExists(received.message.senderThreadId);
         yield* sql`
           INSERT INTO projection_projects (
             project_id, title, workspace_root, scripts_json, created_at, updated_at

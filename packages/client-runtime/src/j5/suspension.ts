@@ -185,26 +185,35 @@ export const suspendedNotice = (
 ) => {
   const { server, host, account, since } = input;
   const why =
-    host === null || account === null
+    host === null
       ? resolve(
           msg("Your account couldn't be confirmed, so you can't reach {server} for now.", {
             server,
           }),
         )
-      : since === null
-        ? resolve(
-            msg("{host} hasn't confirmed {account}, so you can't reach {server} for now.", {
-              host,
-              account,
-              server,
-            }),
-          )
-        : resolve(
-            msg(
-              "{host} hasn't confirmed {account} since {date}, so you can't reach {server} for now.",
-              { host, account, date: since, server },
+      : account === null
+        ? [
+            resolve(
+              msg("{server} couldn't confirm your account with its J5 Connect server, {host}.", {
+                server,
+                host,
+              }),
             ),
-          );
+            ...(since === null ? [] : [notConfirmedLine(input, resolve)]),
+          ].join(" ")
+        : since === null
+          ? resolve(
+              msg(
+                "{server} couldn't confirm your account with its J5 Connect server, {host}. {account} hasn't been confirmed.",
+                { server, host, account },
+              ),
+            )
+          : resolve(
+              msg(
+                "{server} couldn't confirm your account with its J5 Connect server, {host}. {account} hasn't been confirmed since {date}.",
+                { server, host, account, date: since },
+              ),
+            );
   return {
     title: resolve(msg("{server} couldn't confirm your account", { server })),
     why,

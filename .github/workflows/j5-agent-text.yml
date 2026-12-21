@@ -1,0 +1,51 @@
+name: J5 agent text
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j5-agent-text-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  examples:
+    name: Agent text examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Use the PR merge commit so older branches inherit the checker.
+          # Its first parent is the target revision we compare against.
+          fetch-depth: 2
+          # As in J5 CI, leave auth cleanup until after the vendored gitlinks are removed.
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter t3... --filter @t3tools/monorepo
+      - name: Check recorded examples
+        run: pnpm agent-text:check --base-ref HEAD^1
+
+      # These gitlinks belong to vendored manifests, not this repository.
+      # Remove them only from the disposable index before checkout's cleanup.
+      - name: Exclude vendored gitlinks from checkout cleanup
+        if: always()
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess
+          entries = subprocess.check_output(["git", "ls-files", "--stage", "-z", ".repos"])
+          paths = [entry.split(b"\t", 1)[1] for entry in entries.split(b"\0") if entry.startswith(b"160000 ")]
+          if paths:
+              subprocess.run(["git", "update-index", "--force-remove", "-z", "--stdin"], input=b"\0".join(paths) + b"\0", check=True)
+          PYTHON

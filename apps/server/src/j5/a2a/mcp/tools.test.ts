@@ -74,9 +74,14 @@ it.each([
 
 it.effect.each([
   {
-    name: "j5_playbook_cancel",
-    description: J5Toolkit.tools.j5_playbook_cancel.description ?? "",
-    tool: J5Toolkit.tools.j5_playbook_cancel,
+    name: "j5_playbook",
+    description: J5Toolkit.tools.j5_playbook.description ?? "",
+    tool: J5Toolkit.tools.j5_playbook,
+  },
+  {
+    name: "j5_playbook_run",
+    description: J5Toolkit.tools.j5_playbook_run.description ?? "",
+    tool: J5Toolkit.tools.j5_playbook_run,
   },
   { name: "j5_spawn_agent", description: J5_SPAWN_AGENT_DESCRIPTION, tool: J5SpawnAgentTool },
   { name: "j5_propose_crew", description: J5_PROPOSE_CREW_DESCRIPTION, tool: J5ProposeCrewTool },
@@ -131,18 +136,9 @@ it("publishes the ratified single-target lifecycle contracts fail-closed", () =>
   assert.include(J5SpawnAgentTool.description ?? "", "set them only to pin one of those entries");
   // Exact on purpose: no tool answers the Inbox's worktree cleanup approval; only a person can.
   assert.sameMembers(Object.keys(J5Toolkit.tools), [
-    "j5_playbook_assign",
-    "j5_playbook_back",
-    "j5_playbook_cancel",
-    "j5_playbook_complete",
-    "j5_playbook_current",
+    "j5_playbook",
     "j5_playbook_holder",
-    "j5_playbook_list",
-    "j5_playbook_next",
-    "j5_playbook_read",
-    "j5_playbook_revise",
-    "j5_playbook_save",
-    "j5_playbook_start",
+    "j5_playbook_run",
     "j5_send_message",
     "j5_list_personas",
     "j5_read_persona",
@@ -211,9 +207,6 @@ it("publishes closed-world, non-destructive hints for every read-only J5 tool", 
   assert.includeMembers(
     reads.map((tool) => tool.name),
     [
-      "j5_playbook_list",
-      "j5_playbook_read",
-      "j5_playbook_current",
       "orchestrator_capabilities",
       "t3_environment_read",
       "t3_project_read",
@@ -239,13 +232,14 @@ it("publishes closed-world, non-destructive hints for every read-only J5 tool", 
 
 // Claude Code drops EVERY tool of an MCP server when one tool's input schema lacks a top-level
 // `type: "object"` (verified 2026-09-10), while still reporting "connected". `Schema.Struct({})`
-// encodes as a top-level anyOf, so no-input tools must omit `parameters`.
+// encodes as a top-level anyOf, so no-input tools must omit `parameters`; an action union is
+// advertised as one merged object.
 it("publishes every tool with a top-level object input schema", () => {
   for (const tool of [
     ...Object.values(J5Toolkit.tools),
     ...Object.values(J5OrchestratorSurface.tools),
   ]) {
-    const schema = Tool.getJsonSchema(tool) as {
+    const schema = advertisedJsonSchema(tool) as {
       readonly type?: unknown;
       readonly anyOf?: unknown;
     };

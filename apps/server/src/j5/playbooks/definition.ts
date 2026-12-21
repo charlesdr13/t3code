@@ -20,7 +20,7 @@ export const storageError = (error: unknown) =>
     ? error
     : playbookError("operation_failed", error instanceof Error ? error.message : String(error));
 
-/** The digest j5_playbook_read reports and an edit through j5_playbook_save must match. */
+/** The digest a playbook read reports and an edit through a save must match. */
 export const playbookDigest = (text: string) =>
   NodeCrypto.createHash("sha256").update(text).digest("hex");
 

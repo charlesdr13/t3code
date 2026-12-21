@@ -1,19 +1,83 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 /**
- * Picks the models a run uses from the server's model manifest, so the eval follows new releases
- * without code changes. Policy: evals run on Sonnet-level models and above, newest (N) and the
- * generation before it (N−1).
+ * Picks the models a run uses from upstream's live model manifest (the bundled one when offline),
+ * so the eval follows new releases without code changes. Policy: evals run on Sonnet-level models
+ * and above, newest (N) and the generation before it (N−1).
  */
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import bundledManifest from "../../apps/server/src/provider/model-manifest.json" with { type: "json" };
 
 export type Harness = "claude" | "codex";
-export const TIERS = ["floor", "matrix"] as const;
-export type Tier = (typeof TIERS)[number];
-export const isTier = (value: string): value is Tier => TIERS.some((tier) => tier === value);
+type Tier = "floor" | "matrix";
 
-type Manifest = {
+export type Manifest = {
   readonly providers: Readonly<
     Record<string, { readonly models: ReadonlyArray<{ slug: string; status?: string }> }>
   >;
+};
+
+const MANIFEST_URL =
+  "https://raw.githubusercontent.com/pingdotgg/t3code/main/apps/server/src/provider/model-manifest.json";
+const DEFAULT_CACHE_FILE = NodePath.join(
+  process.env.XDG_CACHE_HOME ?? NodePath.join(NodeOS.homedir(), ".cache"),
+  "j5code/eval-model-manifest.json",
+);
+
+const isManifest = (value: unknown): value is Manifest => {
+  const providers = (value as { providers?: unknown } | null)?.providers;
+  return (
+    typeof providers === "object" &&
+    providers !== null &&
+    Object.values(providers).every((provider) =>
+      Array.isArray((provider as { models?: unknown } | null)?.models),
+    )
+  );
+};
+const readManifest = (file: string) => {
+  const parsed: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  if (!isManifest(parsed)) throw new Error(`${file} is not a model manifest.`);
+  return parsed;
+};
+
+/**
+ * The submitting client resolves one snapshot. Workers receive only the selected model IDs.
+ */
+export const loadModelManifest = async (
+  options: {
+    readonly file?: string | undefined;
+    readonly cacheFile?: string;
+    readonly ttlMs?: number;
+    readonly timeoutMs?: number;
+    readonly fetch?: typeof fetch;
+  } = {},
+): Promise<{ manifest: Manifest; source: "file" | "cache" | "live" | "bundled" }> => {
+  const file = "file" in options ? options.file : process.env.EVAL_MODEL_MANIFEST;
+  if (file) return { manifest: readManifest(file), source: "file" };
+  const cacheFile = options.cacheFile ?? DEFAULT_CACHE_FILE;
+  try {
+    const age = Date.now() - Math.floor(NodeFS.statSync(cacheFile).mtimeMs);
+    if (age < (options.ttlMs ?? 60 * 60_000)) {
+      return { manifest: readManifest(cacheFile), source: "cache" };
+    }
+  } catch {
+    // No cache, or an unreadable one: fetch.
+  }
+  try {
+    const response = await (options.fetch ?? fetch)(MANIFEST_URL, {
+      signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest: unknown = await response.json();
+    if (!isManifest(manifest)) throw new Error("Not a model manifest.");
+    NodeFS.mkdirSync(NodePath.dirname(cacheFile), { recursive: true });
+    NodeFS.writeFileSync(cacheFile, JSON.stringify(manifest));
+    return { manifest, source: "live" };
+  } catch {
+    return { manifest: bundledManifest, source: "bundled" };
+  }
 };
 
 // Slugs that don't match (gpt-5.5, gpt-5.3-codex-spark, daybreak previews) belong to no family.
@@ -70,3 +134,10 @@ export const resolveTier = (
   if (!floor) throw new Error(`The model manifest has no ${HARNESSES[harness].floor} model.`);
   return [floor.n1 ?? floor.n];
 };
+
+/** Every model slug the manifest lists for the harness. */
+export const manifestModelsForHarness = (
+  harness: Harness,
+  manifest: Manifest = bundledManifest,
+): ReadonlyArray<string> =>
+  (manifest.providers[HARNESSES[harness].provider]?.models ?? []).map((model) => model.slug);

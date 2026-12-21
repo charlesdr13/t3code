@@ -1,0 +1,163 @@
+// Use the same registration callback as the server. Only seeded tools are invoked.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { ServerConfig } from "../../../src/config.ts";
+import { ThreadManagementService } from "../../../src/orchestration-v2/ThreadManagementService.ts";
+import { ProjectService } from "../../../src/project/ProjectService.ts";
+import { layerJ5Toolkits } from "../../../src/j5/a2a/mcp/registration.ts";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { McpInvocationContext } from "../../../src/mcp/McpInvocationContext.ts";
+import { HandlersLayer } from "../../../src/mcp/McpToolAccess.ts";
+import { idleThreadProjection, liveThreadShell } from "../../../src/mcp/McpToolAccess.testkit.ts";
+import * as artifactService from "../../../src/mcp/ArtifactMcpService.ts";
+import { ArtifactWorkspace } from "../../../src/j5/artifacts/ArtifactWorkspace.ts";
+import { PlaybookStore } from "../../../src/j5/playbooks/PlaybookStore.ts";
+import { PlaybookCrewRelay } from "../../../src/j5/playbooks/PlaybookCrewRelay.ts";
+import { runJ5A2AMigrations } from "../../../src/j5/a2a/Migrations.ts";
+import { makePlaybookStoreForTests } from "../../../src/j5/playbooks/testFixtures.ts";
+
+const files = new Map([
+  ["notes/brief.md", "Draft a short summary."],
+  ["notes/checks.md", "Check the examples."],
+]);
+const metadata = (path, text) => ({
+  path,
+  byteLength: Buffer.byteLength(text, "utf8"),
+  modifiedAt: null,
+});
+const write = ({ relativePath, content }) => Effect.succeed(metadata(relativePath, content));
+const artifacts = Layer.mock(ArtifactWorkspace)({
+  list: () => Effect.succeed(Array.from(files, ([path, text]) => metadata(path, text))),
+  read: ({ relativePath: path }) => {
+    const content = files.get(path);
+    return content === undefined
+      ? Effect.fail(new Error("The artifact does not exist."))
+      : Effect.succeed({
+          path,
+          byteLength: Buffer.byteLength(content, "utf8"),
+          encoding: "utf8",
+          content,
+        });
+  },
+  write,
+  writeVersioned: write,
+});
+
+const fixtures = Layer.mergeAll(
+  ServerConfig.layerTest(process.cwd(), { prefix: "agent-text-state-" }),
+  NodeSqliteClient.layer({ filename: ":memory:" }),
+).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+
+export const recordExamples = Effect.fn("AgentText.recordExamples")(
+  function* (examples) {
+    const registry = new Map();
+    layerJ5Toolkits((toolkit, handlers) => {
+      for (const name of Object.keys(toolkit.tools)) {
+        if (registry.has(name)) throw Error(`Duplicate registration of ${name}.`);
+        registry.set(name, { toolkit, handlers });
+      }
+      return Layer.empty;
+    });
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "agent-text-" }));
+    const library = path.join(root, "sample", ".j5", "playbooks");
+    yield* fs.makeDirectory(library, { recursive: true });
+    yield* fs.makeDirectory(path.join(root, "empty"));
+    yield* fs.writeFileString(
+      path.join(library, "release-notes.yaml"),
+      `title: Release notes
+description: Draft release notes for a sample project.
+steps:
+  - id: draft
+    title: Draft notes
+    prompt: Summarize the changes in two paragraphs.
+`,
+    );
+    const { stateDir } = yield* ServerConfig;
+    // Runs live in J5's ledger tables.
+    yield* runJ5A2AMigrations();
+    const store = yield* makePlaybookStoreForTests;
+    const projection = (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id)));
+    const threads = Layer.mock(ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+      getThreadProjection: projection,
+      getThreadRecords: projection,
+    });
+    const services = Layer.mergeAll(
+      threads,
+      Layer.succeed(PlaybookStore, store),
+      Layer.mock(PlaybookCrewRelay)({ current: (owner, runId) => store.current(owner, runId) }),
+      artifactService.layer.pipe(Layer.provide(Layer.merge(artifacts, threads))),
+    );
+    const calls = [];
+    for (const { tool, id, input, fixture } of examples) {
+      const registered = registry.get(tool);
+      // checkCoverage reports stale examples alongside any missing cases.
+      if (!registered) continue;
+      if (
+        ![
+          "j5_playbook",
+          "j5_playbook_run",
+          "j5_list_artifacts",
+          "j5_read_artifact",
+          "j5_write_artifact",
+        ].includes(tool)
+      ) {
+        throw Error(`${tool}/${id} needs a seeded handler fixture in record.mjs`);
+      }
+      const dependencies = Layer.mergeAll(
+        services,
+        Layer.mock(ProjectService)({
+          getById: () =>
+            Effect.succeedSome({
+              workspaceRoot: path.join(root, fixture === "empty" ? "empty" : "sample"),
+            }),
+        }),
+      );
+      const handlers = HandlersLayer.layer(registered.handlers);
+      const toolkit = yield* registered.toolkit.pipe(
+        Effect.provide(handlers.pipe(Layer.provide(dependencies))),
+      );
+      const scope = {
+        environmentId: "environment:sample",
+        capabilities: new Set(fixture === "denied" ? [] : ["artifacts", "orchestration"]),
+        issuedAt: 1,
+        requestNamespace: "sample",
+        thread: {
+          threadId: "thread:sample",
+          providerSessionId: "sample",
+          providerInstanceId: "codex",
+        },
+        client: undefined,
+      };
+      const reply = yield* toolkit
+        .handle(tool, input)
+        .pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provide(dependencies),
+          Effect.provideService(McpInvocationContext, scope),
+        );
+      // The two generated directory names are different on every run.
+      const result = JSON.parse(
+        JSON.stringify(reply.encodedResult, (_, value) =>
+          typeof value === "string"
+            ? value.replaceAll(root, "<fixture>").replaceAll(stateDir, "<state>")
+            : value,
+        ),
+      );
+      calls.push({ tool, id, input, error: reply.isFailure, result });
+    }
+    return { registry: Array.from(registry.keys()), recordings: calls };
+  },
+  Effect.scoped,
+  Effect.provide(fixtures),
+);

@@ -1,3 +1,4 @@
+import { forkNotice } from "@t3tools/client-runtime/j5/forkNotice";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -2542,7 +2543,7 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt("App")}>
+      <SettingsSection id="about" title={gt("App")} description={messages(forkNotice)}>
         {primaryPolicy ? (
           <SettingsRow
             title={gt("Organization")}

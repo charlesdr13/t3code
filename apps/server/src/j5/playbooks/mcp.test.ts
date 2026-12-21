@@ -15,12 +15,7 @@ import {
   ProviderDriverKind,
   ThreadId,
 } from "@t3tools/contracts";
-import {
-  PlaybookDiscovery,
-  PlaybookError,
-  PlaybookReadResponse,
-  PlaybookStepResponse,
-} from "@t3tools/contracts/j5";
+import { PlaybookDiscovery, PlaybookError, PlaybookReadResponse } from "@t3tools/contracts/j5";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -59,13 +54,13 @@ import { layer as agentCrewInstanceLayer } from "../a2a/AgentCrewInstanceService
 import { layer as playbookCrewRelayLayer } from "./PlaybookCrewRelay.ts";
 import { PlaybookStore } from "./PlaybookStore.ts";
 import { makePlaybookStoreForTests } from "./testFixtures.ts";
-import type { playbookTools } from "./mcp.ts";
+import { PlaybookRunResult, type playbookTools } from "./mcp.ts";
 
 const owner = ThreadId.make("thread:playbook-mcp:worktree");
 const rootOwner = ThreadId.make("thread:playbook-mcp:project-root");
 const projectId = ProjectId.make("project:playbook-mcp");
 const createdAt = "2026-09-21T09:00:00.000Z";
-const decodeStep = Schema.decodeUnknownEffect(PlaybookStepResponse);
+const decodeStep = Schema.decodeUnknownEffect(PlaybookRunResult);
 const decodeFailure = Schema.decodeUnknownEffect(PlaybookError);
 // A missing capability is refused by the playbook tool for a read and by the access declaration
 // for a run tool; both say `capability_denied`.
@@ -288,39 +283,54 @@ const TestLayer = Layer.mergeAll(
 it.effect("runs a scripted three-step sample through the real J5Toolkit handlers", () =>
   Effect.gen(function* () {
     const { call } = yield* fixture;
-    const first = yield* call("j5_playbook_start", { name: "demo", client_request_id: "start-a" });
+    const first = yield* call("j5_playbook", {
+      action: "start",
+      name: "demo",
+      client_request_id: "start-a",
+    });
     assert.isFalse(first.isFailure);
     const run = yield* decodeStep(first.result);
     assert.equal(run.currentStep?.prompt, "Record ALPHA.");
+    assert.include(run.next, "expectedStepId");
     const notes = ["ALPHA"];
     const recovered = yield* call(
-      "j5_playbook_current",
-      {},
+      "j5_playbook_run",
+      { action: "current" },
       scopeFor(owner, "session:after-compaction"),
     );
-    assert.equal((yield* decodeStep(recovered.result)).runId, run.runId);
+    const recoveredRun = yield* decodeStep(recovered.result);
+    assert.equal(recoveredRun.runId, run.runId);
+    assert.equal(recoveredRun.next, run.next);
+    const unguarded = yield* call("j5_playbook_run", {
+      action: "next",
+      runId: run.runId,
+      client_request_id: "next-0",
+    });
+    assert.deepInclude(unguarded, { isFailure: true, failureOrigin: "parameters" });
 
     const nextInput = { runId: run.runId, expectedStepId: "research", client_request_id: "next-1" };
-    const second = yield* call("j5_playbook_next", nextInput);
-    assert.equal(
-      (yield* decodeStep(second.result)).currentStep?.prompt,
-      "Append BETA to your notes.",
+    const second = yield* decodeStep(
+      (yield* call("j5_playbook_run", { action: "next", ...nextInput })).result,
     );
+    assert.equal(second.currentStep?.prompt, "Append BETA to your notes.");
+    assert.isUndefined(second.next);
     notes.push("BETA");
-    const back = yield* call("j5_playbook_back", {
-      runId: run.runId,
+    const back = yield* call("j5_playbook_run", {
+      // No runId: the thread's active run.
+      action: "back",
       expectedStepId: "implement",
       client_request_id: "back-1",
     });
     assert.equal((yield* decodeStep(back.result)).currentStep?.prompt, "Record ALPHA.");
-    const retry = yield* call("j5_playbook_next", nextInput);
+    const retry = yield* call("j5_playbook_run", { action: "next", ...nextInput });
     const replayed = yield* decodeStep(retry.result);
     assert.isTrue(replayed.replayed);
     assert.equal(replayed.currentStepId, "research");
     assert.deepStrictEqual(notes, ["ALPHA", "BETA"]);
 
-    yield* call("j5_playbook_next", { ...nextInput, client_request_id: "next-2" });
-    const third = yield* call("j5_playbook_next", {
+    yield* call("j5_playbook_run", { action: "next", ...nextInput, client_request_id: "next-2" });
+    const third = yield* call("j5_playbook_run", {
+      action: "next",
       runId: run.runId,
       expectedStepId: "implement",
       client_request_id: "next-3",
@@ -328,26 +338,31 @@ it.effect("runs a scripted three-step sample through the real J5Toolkit handlers
     const review = yield* decodeStep(third.result);
     assert.equal(review.currentStep?.prompt, "Report ALPHA BETA.");
     assert.equal(review.position, 3);
+    assert.include(review.next, "last step");
     assert.equal(notes.join(" "), "ALPHA BETA");
-    const completed = yield* call("j5_playbook_complete", {
+    const completed = yield* call("j5_playbook_run", {
+      action: "complete",
       runId: run.runId,
       expectedStepId: "review",
       client_request_id: "complete-a",
     });
     assert.equal((yield* decodeStep(completed.result)).status, "completed");
 
-    const secondRun = yield* call("j5_playbook_start", {
+    const secondRun = yield* call("j5_playbook", {
+      action: "start",
       name: "demo",
       client_request_id: "start-b",
     });
     const runB = yield* decodeStep(secondRun.result);
     assert.notEqual(runB.runId, run.runId);
-    const cancelled = yield* call("j5_playbook_cancel", {
+    const cancelled = yield* call("j5_playbook_run", {
+      action: "cancel",
       runId: runB.runId,
       client_request_id: "cancel-b",
     });
     assert.equal((yield* decodeStep(cancelled.result)).status, "cancelled");
-    const thirdRun = yield* call("j5_playbook_start", {
+    const thirdRun = yield* call("j5_playbook", {
+      action: "start",
       name: "demo",
       client_request_id: "start-c",
     });
@@ -359,8 +374,8 @@ it.effect("discovers and starts from the thread worktree, falling back to its pr
   Effect.gen(function* () {
     const { call, path, worktree, projectRoot } = yield* fixture;
     const decodeDiscovery = Schema.decodeUnknownEffect(PlaybookDiscovery);
-    const worktreeList = yield* call("j5_playbook_list", {});
-    const projectList = yield* call("j5_playbook_list", {}, scopeFor(rootOwner));
+    const worktreeList = yield* call("j5_playbook", { action: "list" });
+    const projectList = yield* call("j5_playbook", { action: "list" }, scopeFor(rootOwner));
     assert.equal(
       (yield* decodeDiscovery(worktreeList.result)).playbooks[0]?.title,
       "Worktree playbook",
@@ -369,13 +384,14 @@ it.effect("discovers and starts from the thread worktree, falling back to its pr
       (yield* decodeDiscovery(projectList.result)).playbooks[0]?.title,
       "Project playbook",
     );
-    const worktreeRun = yield* call("j5_playbook_start", {
+    const worktreeRun = yield* call("j5_playbook", {
+      action: "start",
       name: "demo",
       client_request_id: "start",
     });
     const projectRun = yield* call(
-      "j5_playbook_start",
-      { name: "demo", client_request_id: "start" },
+      "j5_playbook",
+      { action: "start", name: "demo", client_request_id: "start" },
       scopeFor(rootOwner),
     );
     assert.equal(
@@ -392,17 +408,25 @@ it.effect("discovers and starts from the thread worktree, falling back to its pr
 it.effect("denies a different owner and every tool when orchestration capability is absent", () =>
   Effect.gen(function* () {
     const { call } = yield* fixture;
-    const started = yield* call("j5_playbook_start", { name: "demo", client_request_id: "start" });
+    const started = yield* call("j5_playbook", {
+      action: "start",
+      name: "demo",
+      client_request_id: "start",
+    });
     const run = yield* decodeStep(started.result);
     const movement = { runId: run.runId, expectedStepId: "research", client_request_id: "denied" };
     for (const scope of [scopeFor(rootOwner), { ...scopeFor(), capabilities: new Set<never>() }]) {
       const expected = scope.thread.threadId === rootOwner ? "not_owner" : "capability_denied";
       const responses = [
-        yield* call("j5_playbook_current", { runId: run.runId }, scope),
-        yield* call("j5_playbook_next", movement, scope),
-        yield* call("j5_playbook_back", movement, scope),
-        yield* call("j5_playbook_complete", movement, scope),
-        yield* call("j5_playbook_cancel", { runId: run.runId, client_request_id: "denied" }, scope),
+        yield* call("j5_playbook_run", { action: "current", runId: run.runId }, scope),
+        yield* call("j5_playbook_run", { action: "next", ...movement }, scope),
+        yield* call("j5_playbook_run", { action: "back", ...movement }, scope),
+        yield* call("j5_playbook_run", { action: "complete", ...movement }, scope),
+        yield* call(
+          "j5_playbook_run",
+          { action: "cancel", runId: run.runId, client_request_id: "denied" },
+          scope,
+        ),
       ];
       for (const response of responses) {
         assert.isTrue(response.isFailure);
@@ -410,15 +434,15 @@ it.effect("denies a different owner and every tool when orchestration capability
       }
     }
     const deniedScope = { ...scopeFor(), capabilities: new Set<never>() };
-    const deniedDiscovery = yield* call("j5_playbook_list", {}, deniedScope);
+    const deniedDiscovery = yield* call("j5_playbook", { action: "list" }, deniedScope);
     const deniedStart = yield* call(
-      "j5_playbook_start",
-      { name: "demo", client_request_id: "denied-start" },
+      "j5_playbook",
+      { action: "start", name: "demo", client_request_id: "denied-start" },
       deniedScope,
     );
     assert.equal((yield* decodeFailure(deniedDiscovery.result)).code, "capability_denied");
     assert.equal((yield* decodeFailureCode(deniedStart.result)).code, "capability_denied");
-    const current = yield* call("j5_playbook_current", { runId: run.runId });
+    const current = yield* call("j5_playbook_run", { action: "current", runId: run.runId });
     assert.equal((yield* decodeStep(current.result)).currentStepId, "research");
     assert.equal((yield* decodeStep(current.result)).status, "active");
   }).pipe(Effect.scoped, Effect.provide(TestLayer)),
@@ -427,25 +451,34 @@ it.effect("denies a different owner and every tool when orchestration capability
 it.effect("keeps the saved step after library edits and deletion through the toolkit", () =>
   Effect.gen(function* () {
     const { call, fs, path, worktree } = yield* fixture;
-    const started = yield* call("j5_playbook_start", { name: "demo", client_request_id: "start" });
+    const started = yield* call("j5_playbook", {
+      action: "start",
+      name: "demo",
+      client_request_id: "start",
+    });
     const run = yield* decodeStep(started.result);
     const file = path.join(worktree, ".j5/playbooks/demo.yaml");
     yield* fs.writeFileString(
       file,
       stringify({ ...sample("Edited playbook"), steps: sample("Edited").steps.slice(1) }),
     );
-    const current = yield* call("j5_playbook_current", { runId: run.runId });
+    const current = yield* call("j5_playbook_run", { action: "current", runId: run.runId });
     assert.equal((yield* decodeStep(current.result)).currentStepId, "research");
     yield* fs.remove(file);
-    const replayed = yield* call("j5_playbook_start", { name: "demo", client_request_id: "start" });
+    const replayed = yield* call("j5_playbook", {
+      action: "start",
+      name: "demo",
+      client_request_id: "start",
+    });
     assert.equal((yield* decodeStep(replayed.result)).runId, run.runId);
-    const cancelled = yield* call("j5_playbook_cancel", {
+    const cancelled = yield* call("j5_playbook_run", {
+      action: "cancel",
       runId: run.runId,
       client_request_id: "cancel",
     });
     assert.isFalse(cancelled.isFailure);
     assert.equal((yield* decodeStep(cancelled.result)).status, "cancelled");
-    const after = yield* call("j5_playbook_current", {});
+    const after = yield* call("j5_playbook_run", { action: "current" });
     assert.isFalse(after.isFailure);
     assert.equal((yield* decodeStep(after.result)).status, "cancelled");
   }).pipe(Effect.scoped, Effect.provide(TestLayer)),
@@ -471,38 +504,43 @@ it.effect("reads step personas and warnings through the toolkit and still starts
       persona: "planner",
       message: `Step "research" has a required persona disabled in this environment: "planner".`,
     };
-    const listed = yield* decodeListed((yield* call("j5_playbook_list", {})).result);
+    const listed = yield* decodeListed((yield* call("j5_playbook", { action: "list" })).result);
     assert.isNull(listed.playbooks[0]?.issue);
     assert.deepStrictEqual(listed.playbooks[0]?.warnings, [warning]);
     assert.equal(listed.playbooks[0]?.steps[0]?.persona, "planner");
 
-    const read = yield* call("j5_playbook_read", { name: "demo" });
+    const read = yield* call("j5_playbook", { action: "read", name: "demo" });
     assert.isFalse(read.isFailure);
     const definition = yield* decodeRead(read.result);
     assert.deepStrictEqual(definition.warnings, [warning]);
     assert.equal(definition.steps[0]?.persona, "planner");
     assert.equal(definition.steps[1]?.prompt, "Append BETA to your notes.");
-    const absent = yield* call("j5_playbook_read", { name: "absent" });
+    const absent = yield* call("j5_playbook", { action: "read", name: "absent" });
     assert.isTrue(absent.isFailure);
     assert.equal((yield* decodeFailure(absent.result)).code, "not_found");
     const denied = yield* call(
-      "j5_playbook_read",
-      { name: "demo" },
+      "j5_playbook",
+      { action: "read", name: "demo" },
       { ...scopeFor(), capabilities: new Set<never>() },
     );
     assert.equal((yield* decodeFailure(denied.result)).code, "capability_denied");
 
-    const started = yield* call("j5_playbook_start", { name: "demo", client_request_id: "start" });
+    const started = yield* call("j5_playbook", {
+      action: "start",
+      name: "demo",
+      client_request_id: "start",
+    });
     assert.isFalse(started.isFailure);
     const blocked = yield* decodeStep(started.result);
     assert.equal(blocked.status, "active");
     assert.equal(blocked.delivery?.state, "blocked");
     assert.isNull(blocked.currentStep);
     assert.equal(blocked.requiredPersonas?.[0]?.status, "unavailable");
-    const current = yield* call("j5_playbook_current", {});
+    const current = yield* call("j5_playbook_run", { action: "current" });
     assert.isFalse(current.isFailure);
     assert.deepEqual(yield* decodeStep(current.result), blocked);
-    const refused = yield* call("j5_playbook_next", {
+    const refused = yield* call("j5_playbook_run", {
+      action: "next",
       runId: blocked.runId,
       expectedStepId: blocked.currentStepId,
       client_request_id: "advance-unassigned",
@@ -521,7 +559,8 @@ it.effect("reads step personas and warnings through the toolkit and still starts
 it.effect("saves from a private turn attributed to the first Owner", () =>
   Effect.gen(function* () {
     const { call } = yield* fixture;
-    const saved = yield* call("j5_playbook_save", {
+    const saved = yield* call("j5_playbook", {
+      action: "save",
       name: "private",
       yaml: stringify(sample("Private request")),
     });
@@ -542,17 +581,20 @@ it.effect(
     Effect.gen(function* () {
       const { call, fs, path, projectRoot, worktree } = yield* fixture;
       yield* stampActiveTurn("owner");
-      const saved = yield* call("j5_playbook_save", {
+      const saved = yield* call("j5_playbook", {
+        action: "save",
         name: "shared",
         yaml: stringify(sample("Shared playbook")),
       });
       assert.isFalse(saved.isFailure);
       for (const scope of [scopeFor(), scopeFor(rootOwner)]) {
         const read = yield* decodeRead(
-          (yield* call("j5_playbook_read", { name: "shared" }, scope)).result,
+          (yield* call("j5_playbook", { action: "read", name: "shared" }, scope)).result,
         );
         assert.equal(read.title, "Shared playbook");
-        const listing = yield* decodeListed((yield* call("j5_playbook_list", {}, scope)).result);
+        const listing = yield* decodeListed(
+          (yield* call("j5_playbook", { action: "list" }, scope)).result,
+        );
         assert.equal(
           listing.playbooks.find((entry) => entry.name === "shared")?.source?.kind,
           "environment",
@@ -561,8 +603,8 @@ it.effect(
       assert.isFalse(yield* fs.exists(path.join(projectRoot, ".j5/playbooks/shared.yaml")));
       assert.isFalse(yield* fs.exists(path.join(worktree, ".j5/playbooks/shared.yaml")));
       const denied = yield* call(
-        "j5_playbook_save",
-        { name: "denied", yaml: stringify(sample("Denied")) },
+        "j5_playbook",
+        { action: "save", name: "denied", yaml: stringify(sample("Denied")) },
         { ...scopeFor(), capabilities: new Set() },
       );
       assert.isTrue(denied.isFailure);
@@ -585,7 +627,8 @@ it.effect.each(["collaborator", "scheduled", "unattributed", "agent", "revoked"]
         kickoffRecords(id, undefined, source),
       );
       yield* stampActiveTurn(source);
-      const result = yield* call("j5_playbook_save", {
+      const result = yield* call("j5_playbook", {
+        action: "save",
         name: "refused",
         yaml: stringify(sample("Refused")),
       });
@@ -614,7 +657,8 @@ it.effect("maps stored persona policies before permitting playbook definition wr
       ...liveThreadShell(threadId),
       interactionMode: "plan",
     }));
-    const denied = yield* plan.call("j5_playbook_save", {
+    const denied = yield* plan.call("j5_playbook", {
+      action: "save",
       name: "denied",
       yaml: stringify(sample("Denied")),
     });
@@ -642,7 +686,8 @@ it.effect("maps stored persona policies before permitting playbook definition wr
         },
       }));
       assert.isTrue(
-        (yield* readOnly.call("j5_playbook_save", {
+        (yield* readOnly.call("j5_playbook", {
+          action: "save",
           name: "denied",
           yaml: stringify(sample("Denied")),
         })).isFailure,
@@ -666,7 +711,8 @@ it.effect("maps stored persona policies before permitting playbook definition wr
         },
       }));
       assert.isFalse(
-        (yield* writer.call("j5_playbook_save", {
+        (yield* writer.call("j5_playbook", {
+          action: "save",
           name: `authored-${authorityPolicy}`,
           yaml: stringify(sample("Authored")),
         })).isFailure,
@@ -701,9 +747,9 @@ it.effect.each(["demo", "@playbook:demo"])(
       ) VALUES ('weekly', 'Weekly', 'Look at demo-weekly', 1, '{}', ${projectId}, '{}', '{}',
         'full-access', 'default', 'agent', 'mcp', ${createdAt}, ${createdAt}, 'never', 0)`;
       const input = { name: "demo", client_request_id: "start" };
-      const refusal = yield* call("j5_playbook_start", input);
+      const refusal = yield* call("j5_playbook", { action: "start", ...input });
       assert.equal((yield* decodeFailure(refusal.result)).code, "scheduled_playbook_not_named");
       yield* sql`UPDATE scheduled_tasks SET prompt = ${`This week, use ${name} for the review.`} WHERE task_id = 'weekly'`;
-      assert.isFalse((yield* call("j5_playbook_start", input)).isFailure);
+      assert.isFalse((yield* call("j5_playbook", { action: "start", ...input })).isFailure);
     }).pipe(Effect.scoped, Effect.provide(TestLayer)),
 );

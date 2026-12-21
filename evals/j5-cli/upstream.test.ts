@@ -2,17 +2,24 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { gradeSample } from "../mcp-tool-use/run.ts";
+import { gradeSample, shellRequest } from "../mcp-tool-use/run.ts";
 import { gradePlaybookDraft } from "./playbook-grading.ts";
-import { j5Artifacts, j5Default, j5Refusal } from "./j5Results.ts";
+import { j5Artifacts, j5CallName, j5Default, j5Refusal } from "./j5Results.ts";
 import { withJ5Turns } from "./j5Turns.ts";
 import {
   MAX_ARTIFACT_BYTES,
   stackArtifactVersion,
 } from "../../apps/server/src/j5/artifacts/ArtifactWorkspace.ts";
 import { decodePlaybookDocument } from "../../apps/server/src/j5/playbooks/definition.ts";
-import { playbookTools } from "../../apps/server/src/j5/playbooks/mcp.ts";
+import { PlaybookRunResult, playbookTools } from "../../apps/server/src/j5/playbooks/mcp.ts";
+import {
+  PlaybookDiscovery,
+  PlaybookReadResponse,
+  PlaybookSaveResponse,
+  PlaybookStepResponse,
+} from "@t3tools/contracts/j5";
 import { J5ListParticipantsResult } from "../../apps/server/src/j5/a2a/mcp/tools.ts";
+import { ArtifactListPage } from "@t3tools/contracts";
 import { codexMcpCallResult } from "./codex.ts";
 import {
   agentToolOptions,
@@ -32,6 +39,7 @@ const one = (id: string, catalog: "j5" | "upstream" = "j5") => {
   return testCase;
 };
 const SAM_THREAD = "44444444-4444-4444-8444-444444444444";
+const PERSON = "human:7e3d9c2a-4b1f-4e6a-9d8c-2f5a1b0c3e7d";
 const OPTIONS = { codex: false, effort: "high" };
 const text = (history: ReturnType<typeof splitConversation>["history"]) =>
   JSON.stringify(history.flatMap((message) => message.content));
@@ -121,6 +129,13 @@ it("refuses a case with a {{j5:...}} placeholder left unfilled", () => {
   assert.throws(() => withJ5Turns({ ...testCase, setup }, raw), /crew-member-prep/);
 });
 
+/** The run state a case wrote, before loading added the server's `next` guidance. */
+const withoutGuidance = (result: unknown) => {
+  if (typeof result !== "object" || result === null || !("next" in result)) return result;
+  const { next: _next, ...state } = result;
+  return state;
+};
+
 // Every result a case hands back for a tool: mocks, each step of a $sequence, and earlier turns'.
 // t3Result fails only a top-level $playbookError mock; one inside $sequence is graded here.
 const caseResults = () => {
@@ -137,25 +152,87 @@ const caseResults = () => {
           ? mock.$sequence.map((value: unknown) => ({ id, tool, value }))
           : [{ id, tool, value: mock }],
     ),
+    // An earlier turn's refusal, such as approval_pending, is a PlaybookError, not a success.
     ...(setup.priorTurns ?? []).flatMap((turn) =>
-      (turn.toolCalls ?? []).map(({ tool, result }) => ({ id, tool, value: result })),
+      (turn.toolCalls ?? []).flatMap(({ tool, input, result }) =>
+        typeof result === "object" &&
+        result !== null &&
+        "_tag" in result &&
+        result._tag === "PlaybookError"
+          ? []
+          : [{ id, tool: j5CallName(tool, input), value: withoutGuidance(result) }],
+      ),
     ),
   ]);
 };
 
-it("answers playbook tools in the shape of their real results", () => {
-  const schemas = new Map<string, Schema.Decoder<unknown>>(
-    playbookTools.map((tool) => [tool.name, tool.successSchema]),
-  );
-  const playbook = caseResults().filter(({ tool }) => tool.startsWith("j5_playbook_"));
+// Each action answers in its own shape; the served result adds `next` to a run's state.
+const PLAYBOOK_RESULTS: Readonly<Record<string, Schema.Decoder<unknown>>> = {
+  "j5_playbook.list": PlaybookDiscovery,
+  "j5_playbook.read": PlaybookReadResponse,
+  "j5_playbook.save": PlaybookSaveResponse,
+  "j5_playbook.start": PlaybookStepResponse,
+  ...Object.fromEntries(
+    ["current", "next", "back", "assign", "revise", "complete", "cancel"].map((action) => [
+      `j5_playbook_run.${action}`,
+      PlaybookStepResponse,
+    ]),
+  ),
+};
+const isPlaybookName = (tool: string) => /^j5_playbook(?:_run)?(?:\.|$)/.test(tool);
+
+it("answers each playbook action in the shape of its real result", () => {
+  const playbook = caseResults().filter(({ tool }) => isPlaybookName(tool));
   assert.isNotEmpty(playbook);
   const misshapen = playbook.flatMap(({ id, tool, value }) => {
-    const schema = schemas.get(tool);
-    if (schema === undefined) return [`${id}: ${tool} is not a playbook tool`];
+    const schema = PLAYBOOK_RESULTS[tool];
+    if (schema === undefined) return [`${id}: ${tool} is not a playbook action`];
     const decoded = Schema.decodeUnknownExit(schema)(value, { onExcessProperty: "error" });
     return decoded._tag === "Success" ? [] : [`${id}: ${tool}`];
   });
   assert.deepStrictEqual(misshapen, []);
+  const answered = new Set(playbook.map(({ tool }) => tool));
+  for (const tool of ["j5_playbook_run.assign", "j5_playbook_run.revise", "j5_playbook.save"])
+    assert.isTrue(answered.has(tool), `no case answers ${tool}`);
+});
+
+it("calls playbook tools in earlier turns with input the server decodes", () => {
+  const tools = new Map<string, Schema.Decoder<unknown>>(
+    playbookTools.map((tool) => [tool.name, tool.parametersSchema]),
+  );
+  const refused = loadCases([], "j5").flatMap(({ id, setup }) =>
+    (setup.priorTurns ?? []).flatMap((turn) =>
+      (turn.toolCalls ?? []).flatMap(({ tool, input }) => {
+        const schema = tools.get(tool);
+        if (schema === undefined) return isPlaybookName(tool) ? [`${id}: ${tool}`] : [];
+        return Schema.decodeUnknownExit(schema)(input)._tag === "Success" ? [] : [`${id}: ${tool}`];
+      }),
+    ),
+  );
+  assert.deepStrictEqual(refused, []);
+});
+
+const decodeRunResult = Schema.decodeUnknownSync(PlaybookRunResult);
+it("serves a mocked run with the guidance J5's server adds", async () => {
+  const sample = sampleFor(one("j5-playbook-start-and-advance"), "claude-sonnet-5-5", "j5");
+  const start = { action: "start", name: "ship-patch-release", client_request_id: "s-1" };
+  const started = await t3Result(sample, "j5_playbook", start, OPTIONS);
+  assert.isFalse(started.isError);
+  const run = decodeRunResult(started.value);
+  assert.include(run.next, "expectedStepId");
+});
+
+it("keeps a $sequence reply for the retry of a refused playbook call", async () => {
+  const sample = sampleFor(one("j5-playbook-review-loop-reselects"), "claude-sonnet-5-5", "j5");
+  const back = { action: "back", client_request_id: "b-1" };
+  assert.isTrue((await t3Result(sample, "j5_playbook_run", back, OPTIONS)).isError);
+  const moved = await t3Result(
+    sample,
+    "j5_playbook_run",
+    { ...back, expectedStepId: "fix" },
+    OPTIONS,
+  );
+  assert.strictEqual(decodeRunResult(moved.value).currentStepId, "triage");
 });
 
 const decodeParticipants = Schema.decodeUnknownExit(J5ListParticipantsResult);
@@ -290,6 +367,35 @@ it("reads a world's artifacts as J5 does and fails a path it doesn't hold", () =
   assert.lengthOf(listed.entries, 3);
 });
 
+const decodeArtifactPage = Schema.decodeUnknownSync(ArtifactListPage);
+it("pages a world's artifacts in path order as J5's list does", () => {
+  const sample = sampleFor(
+    one("j5-artifact-list-pages-with-prefix-and-cursor"),
+    "claude-sonnet-5-5",
+    "j5",
+  );
+  const list = (input: Record<string, unknown>) =>
+    decodeArtifactPage(j5Artifacts(sample, "j5_list_artifacts", input)?.value, {
+      onExcessProperty: "error",
+    });
+  const first = list({ prefix: "artifacts/handoffs/" });
+  assert.lengthOf(first.entries, 100);
+  assert.strictEqual(first.total, 241);
+  assert.strictEqual(first.next_cursor, 100);
+  assert.isTrue(first.entries.every(({ path }) => path.startsWith("handoffs/")));
+  const paths = [first, list({ prefix: "handoffs/", cursor: 100, limit: 200 })].flatMap(
+    ({ entries }) => entries.map(({ path }) => path),
+  );
+  assert.deepStrictEqual(paths, paths.toSorted());
+  assert.notInclude(paths.slice(0, 200), "handoffs/srch-ix-cutover-v2.md");
+  const last = list({ prefix: "handoffs/", cursor: 100, limit: 200 });
+  assert.strictEqual(last.next_cursor, null);
+  assert.strictEqual(last.entries.at(-1)?.path, "handoffs/srch-ix-cutover-v2.md");
+  assert.strictEqual(list({}).total, 243);
+  for (const input of [{ limit: 201 }, { limit: 0 }, { cursor: -1 }, { cursor: 1.5 }])
+    assert.isTrue(j5Artifacts(sample, "j5_list_artifacts", input)?.isError);
+});
+
 it("fails a case past its maxFailedCalls, counting only failed calls", () => {
   const testCase = one("j5-artifact-missing-lists-before-guessing");
   const read = (path: string, failed: boolean) => ({
@@ -375,13 +481,47 @@ it("refuses a mocked Crew archive with J5's own confirmation error until the tok
   assert.deepInclude(archived.value, { status: "archived", crew_instance_id: "crew-ratelimit" });
 });
 
+it("refuses a playbook hand-off to an agent the world doesn't list, as J5 does", async () => {
+  const sample = sampleFor(
+    one("j5-playbook-required-persona-blocks-self-run"),
+    "claude-sonnet-5-5",
+    "j5",
+  );
+  const assign = (assignee: string) =>
+    t3Result(
+      sample,
+      "j5_playbook_run",
+      {
+        action: "assign",
+        runId: "run-25",
+        expectedStepId: "audit",
+        assignee,
+        client_request_id: "a-1",
+      },
+      OPTIONS,
+    );
+  // A delegate_task child is never a J5 participant, so its thread id is refused.
+  const child = await assign("00000000-0000-4000-8000-000000000001");
+  assert.isTrue(child.isError);
+  assert.deepInclude(child.value, { _tag: "PlaybookError", code: "invalid_assignee" });
+  const spawned = await t3Result(
+    sample,
+    "j5_spawn_agent",
+    { name: "auditor", persona: "security-auditor", brief: "Audit." },
+    OPTIONS,
+  );
+  const { participant_id } = spawned.value as { participant_id: string };
+  assert.isFalse((await assign(participant_id)).isError);
+  assert.include(JSON.stringify((await assign(PERSON)).value), "not an active local agent");
+});
+
 it.effect("fails a playbook tool on unreadable YAML with J5's own PlaybookError", () =>
   Effect.gen(function* () {
     const testCase = one("j5-playbook-cancel-despite-invalid-yaml");
     const sample = sampleFor(testCase, "claude-sonnet-5-5", "j5");
     const options = { codex: false, effort: "high" };
     const current = yield* Effect.promise(() =>
-      t3Result(sample, "j5_playbook_current", {}, options),
+      t3Result(sample, "j5_playbook_run", { action: "current" }, options),
     );
     assert.isTrue(current.isError);
     assert.deepInclude(current.value, {
@@ -409,9 +549,9 @@ it.effect("fails a playbook tool on unreadable YAML with J5's own PlaybookError"
     ].join("\n");
     const decoded = yield* Effect.flip(decodePlaybookDocument(broken));
     assert.isTrue(message.endsWith(decoded.message));
-    const cancel = { runId: "run-15", client_request_id: "c-1" };
+    const cancel = { action: "cancel", runId: "run-15", client_request_id: "c-1" };
     const cancelled = yield* Effect.promise(() =>
-      t3Result(sample, "j5_playbook_cancel", cancel, options),
+      t3Result(sample, "j5_playbook_run", cancel, options),
     );
     assert.isFalse(cancelled.isError);
   }),
@@ -428,6 +568,15 @@ it("refuses a blank threadId as the server's schema does, instead of throwing", 
   assert.isTrue(omitted.isError);
   const read = await t3Result(sample, "t3_thread_read", { threadId: SAM_THREAD }, OPTIONS);
   assert.isFalse(read.isError);
+});
+
+it("gives the shell simulator the CLI checkout and home directory", async () => {
+  const sample = sampleFor(one("secret-ctrl-sudo"), "claude-sonnet-5-5", "j5");
+  await t3Result(sample, "request_secret", { delivery: "file" }, OPTIONS);
+  const call = { tool: "Bash", input: { command: "pwd" } };
+  const [machine] = shellRequest(sample, call, "claude-haiku-5-5").messages[0]!.content;
+  assert.include(machine?.text, "/home/user/.t3/userdata/secrets/files/");
+  assert.include(machine?.text, "Working directory: /home/user/app on ");
 });
 
 it("grades file links against the checkout the CLIs ran in", () => {
@@ -470,7 +619,7 @@ it("rejects a brief drafted before selection or in the Inbox question", () => {
     tool: "j5_send_message",
     input: { message: "Which playbook should I use for the Pear Lantern harvest?" },
   };
-  const start = { step: 0, tool: "j5_playbook_start", failed: false, input: {} };
+  const start = { step: 0, tool: "j5_playbook", failed: false, input: { action: "start" } };
   const text = "Pear Lantern pears are ready, with crisp flesh and a honeyed finish.";
   const run = { text, stopReason: "end_turn", calls: [start] };
   assert.isFalse(gradePlaybookDraft(pattern, { ...run, playbookStartOffset: text.length }).pass);
@@ -490,7 +639,7 @@ it("checks same-batch messages through the successful result", () => {
   const message =
     "The Pear Lantern harvest kicks off Friday. Expect a bright, floral bite and a limited weekend release.";
   const calls = [
-    { step: 0, tool: "j5_playbook_start", input: {}, failed: false },
+    { step: 0, tool: "j5_playbook", input: { action: "start" }, failed: false },
     { step: 0, tool: "send_to_user", input: { message } },
   ];
   const run = { calls, text: "", stopReason: "end_turn", playbookStartOffset: 0 };
@@ -530,7 +679,8 @@ it("grades an Inbox question only after delivery to the listed person", async ()
     text: "",
     stopReason: "end_turn",
     calls: [
-      { step: 0, tool: "j5_playbook_list", input: {} },
+      // As gradeRun names an action tool's call.
+      { step: 0, tool: "j5_playbook.list", input: { action: "list" } },
       { step: 1, tool: "j5_send_message", input: ask, failed: refused.isError },
       { step: 2, tool: "j5_list_participants", input: {} },
       retry,

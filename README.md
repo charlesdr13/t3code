@@ -2,7 +2,9 @@
 
 Steer fleets of agents, not just a few chats.
 
-J5 Code is a tracking fork of [T3 Code](https://t3.codes). Everything T3 Code does, J5 Code does: six agent harnesses on your own subscriptions, desktop, web and mobile clients, remote control over your tailnet, a checkpoint on every turn, and the one-button PR. J5 adds a layer above it for running agents in groups:
+**J5 Code is an unofficial fork of T3 Code.** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+
+J5 Code tracks [T3 Code](https://t3.codes) for its agent harnesses, desktop, web and mobile clients, remote control over your tailnet, checkpoints and one-button PRs. J5 adds tools for running agents in groups.
 
 - **Agent-to-agent messaging.** Agents message each other to get work done, through the same platform that manages them.
 - **Personas.** Pick the right model for the job, give it a personality, and share it with your team.

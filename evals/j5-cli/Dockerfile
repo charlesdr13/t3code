@@ -1,8 +1,8 @@
 # The harness versions are pinned so a baseline and the run after a change use the same harness.
 FROM node:26-trixie-slim
 
-ARG CLAUDE_CODE_VERSION=2.1.326
-ARG CODEX_VERSION=0.169.0
+ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CODEX_VERSION=0.179.0
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates curl \

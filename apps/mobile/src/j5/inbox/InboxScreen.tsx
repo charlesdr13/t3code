@@ -194,7 +194,7 @@ export function InboxScreen() {
       ...cleanupSources.sources,
       ...decidedCleanupSources.sources,
     ].flatMap((source) => {
-      const notice = source.status === "loading" ? null : j5SourceNotice(source, resolve);
+      const notice = source.status === "loading" ? null : j5SourceNotice(source, resolve, "asks");
       return notice === null ? [] : [[notice, source.status === "offline"] as const];
     }),
   );

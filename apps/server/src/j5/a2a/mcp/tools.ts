@@ -1040,7 +1040,6 @@ export const J5Toolkit = Toolkit.make(
   J5ClearOwnAskTool,
   J5CrewSeatTool,
   Tool.make(HOLDER_TOOL, {
-    description: "For a linked J5 server's playbook holders only.",
     parameters: HolderRequest,
     success: HolderResult,
     failure: J5McpFailure,

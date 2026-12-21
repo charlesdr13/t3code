@@ -838,7 +838,7 @@ export function HumanInboxPage() {
     ...new Set(
       [...openSources.sources, ...answeredSources.sources, ...runtimeSources.sources].flatMap(
         (source) => {
-          const notice = j5SourceNotice(source, messages);
+          const notice = j5SourceNotice(source, messages, "asks");
           return notice === null ? [] : [notice];
         },
       ),

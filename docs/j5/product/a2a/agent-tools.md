@@ -375,8 +375,7 @@ participant, so no Captain check applies to it (Bryant, 2026-09-14).
 ### `j5_archive_crew`
 
 **Description (contract):** "Retire a whole Crew you command. Crews archive only as a unit; members
-are never retired one by one. Archiving cancels the Crew's active playbook run, so complete it with
-j5_playbook_complete first. A clean archive completes immediately; otherwise the call refuses with
+are never retired one by one. A clean archive completes immediately; otherwise the call refuses with
 the facts and a confirmation_token. Before retrying with that token, check with the user through
 j5_send_message with expect_reply=true. Archiving removes the worktrees J5 created for the Crew's
 seats when they are clean, committed, merged, used by no other thread or project, and have no open
@@ -419,21 +418,51 @@ seats retired so far and the seat that failed; retry with the same `client_reque
 reported to its Captain; the platform never settles a seat because its run finished, and settlement is not archive. `t3_thread_interrupt` on a member is still allowed;
 stopping retires nothing.
 
-### `j5_playbook_cancel`
+### `j5_playbook`
 
-**Description (contract):** "Cancel your run and request Stop on its current holder when another agent holds it. The result records the Stop outcome. Stop other agents you assigned with t3_thread_interrupt (stop: true) or task_cancel for delegated tasks. Report any worker the platform could not stop. Use a fresh client_request_id per action. Reuse it only for exact retries. Active-run retries return current progress without moving. Completed or cancelled runs retain only start and finish retries."
+**Description (contract):** "Saved playbooks in this environment's library and the calling workspace. list: each playbook and
+its steps; an invalid one carries an issue, and warnings flag required personas that may block a
+step. read: one definition with its step prompts and digest; it starts nothing. save: write YAML to the environment library only after an Owner approves the full draft in a new chat turn; owner_required means leave the draft for an Owner. To edit a library playbook, pass expectedDigest from read. For a team-folder playbook,
+warn that a library copy hides later team updates and removing it restores the team version, then
+pass overrideFolder: true without expectedDigest. YAML: title, description and 1-100 steps, each
+with a unique stable id, title and prompt, and optionally persona (a persona id) or approval:
+required; no aliases; at most 256 KiB. Identical saves are safe retries. start: run the named
+playbook, owned by this thread, with a fresh client_request_id; assignee hands the first step to an
+eligible agent. A scheduled turn can start only a playbook its task prompt names. Reuse
+client_request_id only to retry the same call; a retry returns live progress without moving again."
 
-Cancellation preserves the run and its saved procedure in history.
+One tool for the library and for starting a run: `action` is `list`, `read`, `save` or `start`. The
+advertised schema merges the actions into one object; decoding still requires each action's own
+fields. `list` and `read` only read; `save` is refused unless an environment Owner wrote the turn.
+
+### `j5_playbook_run`
+
+**Description (contract):** "Control the playbook run this thread owns; omit runId for its active or latest run. current: its
+step, prompt, holder, delivery and progress. next moves forward one step in the saved order and back moves back one; each returns the new step's prompt and undoes no work. assign hands the current step to an eligible assignee, or takes it back when
+assignee is omitted. Every other action takes expectedStepId (the current step, except for cancel)
+and a fresh client_request_id. A required checkpoint needs a summary on next or complete and refuses
+with approval_pending until a person answers. revise replaces this run's steps, never the saved
+playbook, after the person asked (basis asked) or approved (basis approved); keep the current step's
+id or name its replacement in stepId. complete finishes the run. cancel ends it and requests Stop on
+another agent holding its step. Results carry next, guidance for the run's state. Reuse
+client_request_id only to retry the same call; a retry returns live progress without moving again."
+
+`action` is `current`, `next`, `back`, `assign`, `revise`, `complete` or `cancel`. Without `runId`, an
+action applies to the thread's active or latest run; a thread owns at most one active run. A result carries
+`next` when there is guidance: the owner's rules for the run when it starts (`j5_playbook` `start`) or is read (`current`),
+and hints for its state (a pending or delivered hand-off, a checkpoint, required personas, the last
+step, and a finished or cancelled run on the call that ended it). Cancellation preserves the run and its saved procedure in
+history.
 
 ### Playbook run holders
 
-The thread that starts a run owns its step pointer and is the only thread allowed to move, revise, assign, complete, or cancel it. `j5_playbook_start`, `j5_playbook_next`, and `j5_playbook_back` accept an optional `assignee` participant ID. An active Peer Agent spawned by the owner or a live member of a Crew the owner captains can hold a step, including on a linked machine with Full access and messaging. Without an assignee, the owner holds it when eligible. A required persona must match the holder's recorded launch assignment. The owner records the holder with the step move. A linked host checks the calling server and owner, the holder's launch or active Crew membership and any required persona before delivering the notice. Playbook steps do not belong to fixed Crew seats.
+The thread that starts a run owns its step pointer and is the only thread allowed to move, revise, assign, complete, or cancel it. `j5_playbook` `start` and `j5_playbook_run` `next` and `back` accept an optional `assignee` participant ID. An active Peer Agent spawned by the owner or a live member of a Crew the owner captains can hold a step, including on a linked machine with Full access and messaging. Without an assignee, the owner holds it when eligible. A required persona must match the holder's recorded launch assignment. The owner records the holder with the step move. A linked host checks the calling server and owner, the holder's launch or active Crew membership and any required persona before delivering the notice. Playbook steps do not belong to fixed Crew seats.
 
-Each landing records its holder and sends that step's saved prompt to the holder's thread as a `<j5_playbook_step>` notice. The `delivery` state is `captain` for an owner-held step, `delivered` once the holder receives the notice, or `pending` while delivery is unresolved. A required first step without an eligible holder reports `blocked` and withholds the step prompt. Use `j5_playbook_assign` to assign it once an eligible holder is available. Pending delivery describes receipt of the step prompt. `j5_playbook_current` reports the saved holder, delivery state and any reason the holder is unavailable without resending. Each landing has stable dispatch IDs, so a retry cannot duplicate the notice or silently change its target.
+Each landing records its holder and sends that step's saved prompt to the holder's thread as a `<j5_playbook_step>` notice. The `delivery` state is `captain` for an owner-held step, `delivered` once the holder receives the notice, or `pending` while delivery is unresolved. A required first step without an eligible holder reports `blocked` and withholds the step prompt. Use `j5_playbook_run` `assign` to assign it once an eligible holder is available. Pending delivery describes receipt of the step prompt. `j5_playbook_run` `current` reports the saved holder, delivery state and any reason the holder is unavailable without resending. Each landing has stable dispatch IDs, so a retry cannot duplicate the notice or silently change its target.
 
 A revision that replaces the current step accepts the same optional assignee and records its new holder atomically; without one it returns the step to the owner. A revision retaining the current step keeps its holder. When its required persona changes, the owner can name a matching assignee in the same revision.
 
-While a hand-off is pending, `j5_playbook_next`, `j5_playbook_back`, `j5_playbook_revise`, and `j5_playbook_complete` refuse with `delivery_pending`. `j5_playbook_assign(runId, expectedStepId, client_request_id, assignee?)` can reassign the current step or take it back, even if its previous delivery is stuck because a holder was archived. It atomically supersedes the old pending landing; a retry of the old request cannot revive it. `j5_playbook_cancel` remains available. The platform never advances the pointer on its own.
+While a hand-off is pending, `next`, `back`, `revise` and `complete` refuse with `delivery_pending`. `assign` (optional `runId`, `expectedStepId`, `client_request_id`, optional `assignee`) can reassign the current step or take it back, even if its previous delivery is stuck because a holder was archived. It atomically supersedes the old pending landing; a retry of the old request cannot revive it. `cancel` remains available. The platform never advances the pointer on its own.
 
 Start reports each required persona's availability. When present, `personaRequestId` identifies the grouped Inbox request and `personaRequestStatus` reports pending, approved, declined or closed. The request covers the launches that need model or access limits lifted. While approval is pending, the owner can use eligible existing holders and launch within its limits. The environment Owner's approval applies to the approved persona definitions for that run. A scheduled turn must name the playbook in its configured task prompt before it can start.
 
@@ -583,3 +612,4 @@ Fleet shows the active run on its owner agent, including current step, recorded 
 - 2026-11-30 — Cancelling a playbook or receiving its owner’s archive or deletion stops the current non-owner holder once. Recovery records that the holder was not stopped ([#789](https://github.com/Jacksondr5/j5code/issues/789)).
 - 2026-11-30 — A named step persona is required. A grouped Inbox request covers persona picks for the run. The Blocked flag clears when the owner’s other open requests close, even if the step still needs a holder ([#792](https://github.com/Jacksondr5/j5code/issues/792)).
 - 2026-11-30 — Agents check saved playbooks for matching requests. Scheduled starts require the configured task to name the playbook ([#793](https://github.com/Jacksondr5/j5code/issues/793)).
+- 2026-12-20 — the eleven `j5_playbook_*` tools fold into `j5_playbook` (list, read, save, start) and `j5_playbook_run` (current, next, back, assign, revise, complete, cancel), with no aliases; a run's operating rules moved from standing instructions into the `next` field of its results ([#1511](https://github.com/Jacksondr5/j5code/issues/1511)).

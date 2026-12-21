@@ -35,6 +35,7 @@ import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { remoteWorktreeRefusal } from "../j5/agents/remoteDelegationCopy.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   resolveInteractionMode,
@@ -296,8 +297,9 @@ const make = Effect.gen(function* () {
       if (input.isolation === "worktree") {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message:
+          message: remoteWorktreeRefusal(
             'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
+          ),
         });
       }
       // The provider and model inherit as they do for a task here. Another

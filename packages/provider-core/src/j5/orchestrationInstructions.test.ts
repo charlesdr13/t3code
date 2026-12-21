@@ -13,7 +13,7 @@ import {
   J5_ORCHESTRATION_SECTIONS,
   j5OrchestrationSections,
 } from "./orchestrationInstructions.ts";
-import { PLAYBOOK_INSTRUCTIONS, PLAYBOOK_LIBRARY_INSTRUCTIONS } from "./playbookInstructions.ts";
+import { PLAYBOOK_INSTRUCTIONS } from "./playbookInstructions.ts";
 
 // Codex cuts the middle out of any additionalContext entry over this many UTF-8 bytes; it gets
 // each section as its own entry (upstream's CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES).
@@ -58,14 +58,9 @@ describe("J5 orchestration instructions", () => {
     },
   );
 
-  it("includes the complete owner and library instructions for every harness", () => {
-    assert.includeMembers(
-      [...J5_ORCHESTRATION_SECTIONS],
-      [
-        `Owning a playbook run\n\n${PLAYBOOK_INSTRUCTIONS.trim()}`,
-        `Working with saved playbooks\n\n${PLAYBOOK_LIBRARY_INSTRUCTIONS.trim()}`,
-      ],
-    );
+  it("keeps the playbook guidance whole in the first section for every harness", () => {
+    for (const sections of [J5_ORCHESTRATION_SECTIONS, j5OrchestrationSections(false)])
+      assert.include(sections[0], PLAYBOOK_INSTRUCTIONS);
   });
 
   it("brand the ACP mode, browser, fallback, and orchestration guidance as J5 Code", () => {

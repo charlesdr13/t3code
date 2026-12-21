@@ -14,6 +14,9 @@ export const UPSTREAM_CONTRIBUTING_URL = `${UPSTREAM_REPOSITORY_URL}/blob/main/C
 export const UPSTREAM_V2_BRANCH = "t3code/codex-turn-mapping";
 export const UPSTREAM_V2_PR_URL = `${UPSTREAM_REPOSITORY_URL}/pull/2829`;
 export const T3_SITE_URL = "https://t3.codes";
+export const NON_AFFILIATION =
+  "It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.";
+export const FORK_NOTICE = `J5 Code is an unofficial fork of T3 Code. ${NON_AFFILIATION}`;
 
 export const SITE_URL = "https://j5.codes";
 export const CONTACT_EMAIL = "hello@j5.codes";

@@ -6,6 +6,8 @@ import {
   PlaybookSaveRequest,
   PlaybookReviseRequest,
   PlaybookSaveResponse,
+  PLAYBOOK_MAX_BYTES,
+  PLAYBOOK_MAX_STEPS,
 } from "@t3tools/contracts/j5";
 import { isAgentPersonaAuthorityPolicy, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -25,143 +27,97 @@ import { mapAgentPersonaPolicy } from "../agents/agentPersonas.ts";
 import { turnMessage } from "./turnMessage.ts";
 import { readCaller } from "../../mcp/threadAccess.ts";
 import { playbookWorkspaceRoot } from "./workspace.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { runGuidance } from "./runGuidance.ts";
 
 const Text = Schema.String.check(Schema.isNonEmpty());
-const Mutation = Schema.Struct({ runId: Text, client_request_id: Text });
-const Movement = Schema.Struct({
-  ...Mutation.fields,
-  expectedStepId: Text,
-  assignee: Schema.optional(Text),
+const Summary = Text.check(Schema.isMaxLength(8000));
+const name = PlaybookSaveRequest.fields.name;
+const change = { runId: Schema.optionalKey(Text), client_request_id: Text };
+const step = { ...change, expectedStepId: Text };
+const action = <const A extends string>(literal: A) => ({ action: Schema.Literal(literal) });
+
+/** One branch per action; the advertised schema merges them, and decoding keeps each one's fields. */
+const PlaybookInput = Schema.Union([
+  Schema.Struct(action("list")),
+  Schema.Struct({ ...action("read"), name }),
+  Schema.Struct({ ...action("save"), ...PlaybookSaveRequest.fields }),
+  Schema.Struct({
+    ...action("start"),
+    name,
+    client_request_id: Text,
+    assignee: Schema.optionalKey(Text),
+  }),
+]);
+const PlaybookRunInput = Schema.Union([
+  Schema.Struct({ ...action("current"), runId: Schema.optionalKey(Text) }),
+  Schema.Struct({
+    ...action("next"),
+    ...step,
+    assignee: Schema.optionalKey(Text),
+    summary: Schema.optionalKey(Summary),
+  }),
+  Schema.Struct({ ...action("back"), ...step, assignee: Schema.optionalKey(Text) }),
+  Schema.Struct({ ...action("assign"), ...step, assignee: Schema.optionalKey(Text) }),
+  Schema.Struct({
+    ...action("revise"),
+    ...step,
+    steps: PlaybookReviseRequest.fields.steps,
+    basis: PlaybookReviseRequest.fields.basis,
+    stepId: Schema.optionalKey(Text),
+    assignee: Schema.optionalKey(Text),
+  }),
+  Schema.Struct({ ...action("complete"), ...step, summary: Schema.optionalKey(Summary) }),
+  Schema.Struct({ ...action("cancel"), ...change }),
+]);
+type PlaybookInput = typeof PlaybookInput.Type;
+type PlaybookRunInput = typeof PlaybookRunInput.Type;
+
+/** A run's state with `next`, the owner's guidance for it. */
+export const PlaybookRunResult = Schema.Struct({
+  ...PlaybookStepResponse.fields,
+  next: Schema.optionalKey(Schema.String),
 });
-const Next = Schema.Struct({
-  ...Movement.fields,
-  summary: Schema.optionalKey(Text.check(Schema.isMaxLength(8000))),
-});
-const Finish = Schema.Struct({
-  ...Mutation.fields,
-  expectedStepId: Text,
-  summary: Schema.optionalKey(Text.check(Schema.isMaxLength(8000))),
-});
-const Start = Schema.Struct({
-  name: Text,
-  client_request_id: Text,
-  assignee: Schema.optional(Text),
-});
-const Current = Schema.Struct({ runId: Schema.optional(Text) });
-const Read = Schema.Struct({ name: Text });
 // McpToolAccess reads the calling thread before each tool, hence ThreadManagementService.
 const dependencies = [
   McpInvocationContext,
   ThreadManagementService,
   PlaybookStore,
   PlaybookCrewRelay,
+  ProjectService,
 ];
-const workspaceDependencies = [...dependencies, ProjectService];
 /** A playbook's own refusal, or McpToolAccess's refusal of a caller that is not a live thread. */
 const Failure = Schema.Union([PlaybookError, OrchestratorMcpFailure]);
-const common = {
-  success: PlaybookStepResponse,
-  failure: Failure,
-  failureMode: "return" as const,
-  dependencies,
-};
-const mutationDescription =
-  " Use a fresh client_request_id per action. Reuse it only for exact retries. Active-run retries return current progress without moving. Completed or cancelled runs retain only start and finish retries.";
+const RETRIES =
+  " Reuse client_request_id only to retry the same call; a retry returns live progress without moving again.";
 
 export const playbookTools = [
-  Tool.make("j5_playbook_save", {
+  Tool.make("j5_playbook", {
     description:
-      "Save YAML to the environment library after an Owner approves the full draft in a new chat turn. It is the default location unless the user asks for a workspace-only definition. If owner_required, leave the draft in chat for an Owner to save. Pass expectedDigest from j5_playbook_read for library edits. For a team-folder override, warn that the copy hides later team updates and removal restores the team version, then pass overrideFolder: true after approval. Edit workspace-only playbooks in .j5/playbooks. Identical saves are safe retries.",
-    parameters: PlaybookSaveRequest,
-    success: PlaybookSaveResponse,
+      "Saved playbooks in this environment's library and the calling workspace. list: each playbook and its steps; an invalid one carries an issue, and warnings flag required personas that may block a step. read: one definition with its step prompts and digest; it starts nothing. save: write YAML to the environment library only after an Owner approves the full draft in a new chat turn; owner_required means leave the draft for an Owner. To edit a library playbook, pass expectedDigest from read. For a team-folder playbook, warn that a library copy hides later team updates and removing it restores the team version, then pass overrideFolder: true without expectedDigest. " +
+      `YAML: title, description and 1-${PLAYBOOK_MAX_STEPS} steps, each with a unique stable id, title and prompt, and optionally persona (a persona id) or approval: required; no aliases; at most ${PLAYBOOK_MAX_BYTES / 1024} KiB. ` +
+      "Identical saves are safe retries. start: run the named playbook, owned by this thread, with a fresh client_request_id; assignee hands the first step to an eligible agent. A scheduled turn can start only a playbook its task prompt names." +
+      RETRIES,
+    parameters: PlaybookInput,
+    success: Schema.Union([
+      PlaybookRunResult,
+      PlaybookReadResponse,
+      PlaybookDiscovery,
+      PlaybookSaveResponse,
+    ]),
     failure: Failure,
     failureMode: "return",
     dependencies,
   }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_list", {
+  Tool.make("j5_playbook_run", {
     description:
-      "Find playbooks in this environment's libraries and the calling workspace. Invalid definitions include actionable errors. Warnings flag required personas that may need attention before you can do their steps.",
-    success: PlaybookDiscovery,
+      "Control the playbook run this thread owns; omit runId for its active or latest run. current: its step, prompt, holder, delivery and progress. next moves forward one step in the saved order and back moves back one; each returns the new step's prompt and undoes no work. assign hands the current step to an eligible assignee, or takes it back when assignee is omitted. Every other action takes expectedStepId (the current step, except for cancel) and a fresh client_request_id. A required checkpoint needs a summary on next or complete and refuses with approval_pending until a person answers. revise replaces this run's steps, never the saved playbook, after the person asked (basis asked) or approved (basis approved); keep the current step's id or name its replacement in stepId. complete finishes the run. cancel ends it and requests Stop on another agent holding its step. Results carry next, guidance for the run's state." +
+      RETRIES,
+    parameters: PlaybookRunInput,
+    success: PlaybookRunResult,
     failure: Failure,
     failureMode: "return",
-    dependencies: workspaceDependencies,
-  })
-    .annotate(Tool.Readonly, true)
-    .annotate(Tool.Destructive, false)
-    .annotate(Tool.OpenWorld, false)
-    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_read", {
-    description:
-      "Read a playbook's current definition, step prompts, required personas, source, and the digest needed to edit with j5_playbook_save. This does not start a run. Use the same name in j5_playbook_start. Check warnings before staffing the run.",
-    parameters: Read,
-    success: PlaybookReadResponse,
-    failure: Failure,
-    failureMode: "return",
-    dependencies: workspaceDependencies,
-  })
-    .annotate(Tool.Readonly, true)
-    .annotate(Tool.Destructive, false)
-    .annotate(Tool.OpenWorld, false)
-    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_start", {
-    ...common,
-    dependencies: workspaceDependencies,
-    parameters: Start,
-    description:
-      "Start a named playbook in your own thread and own its saved run. Scheduled turns may start only a playbook named in the configured task prompt. Pass an assignee participant ID to hand the first step to an eligible agent you spawned or a member of a Crew you captain. Omit it to hold the step yourself when eligible. Check requiredPersonas, personaRequestId and personaRequestStatus, and resolve blocked delivery with j5_playbook_assign. Only you advance the run." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_current", {
-    ...common,
-    parameters: Current,
-    description:
-      "Retrieve your run's saved prompt, holder, delivery status and progress without moving. Omit runId to recover your active (or latest) run after compaction or restart.",
-  })
-    .annotate(Tool.Readonly, true)
-    .annotate(Tool.Destructive, false)
-    .annotate(Tool.OpenWorld, false)
-    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_next", {
-    ...common,
-    parameters: Next,
-    description:
-      "Advance one step in the saved step order and retrieve its prompt. Pass an eligible assignee participant ID for the step, or omit it to hold the step yourself when eligible. expectedStepId must equal your current step. At the last step, use j5_playbook_complete. A required checkpoint needs a summary of the finished work; approval_pending means stop and wait for a person to answer." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_back", {
-    ...common,
-    parameters: Movement,
-    description:
-      "Move back one step in the saved step order and retrieve its saved prompt. Pass an eligible assignee participant ID for the step, or omit it to hold the step yourself when eligible. This changes progress only; it does not undo work or file edits. expectedStepId guards against stale calls." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_assign", {
-    ...common,
-    parameters: Movement,
-    description:
-      "Hand the current step to an eligible assignee participant ID, or omit it to take the step back when eligible. Use this to staff a blocked step or replace a pending hand-off. expectedStepId guards against a stale assignment." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_revise", {
-    ...common,
-    parameters: PlaybookReviseRequest,
-    description:
-      "Replace only your active run's steps after the user explicitly asked for the change (basis asked) or approved your proposal (basis approved). Preserve its title and purpose. expectedStepId guards against stale calls. If the current step ID remains, keep it; otherwise supply stepId naming its replacement. This never changes the reusable playbook. For a changed current step, assignee can name an eligible agent here or on a linked machine; omit it to assign the owner. Editing the same step keeps its holder unless its required persona changes; then pass a matching assignee to reassign it in the revision." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_complete", {
-    ...common,
-    parameters: Finish,
-    description:
-      "Mark the playbook completed after every required outcome and checkpoint is satisfied. A required checkpoint needs a summary and refuses with approval_pending until a person approves. expectedStepId guards against stale completion. End by reporting the result, verification, and remaining limitations." +
-      mutationDescription,
-  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
-  Tool.make("j5_playbook_cancel", {
-    ...common,
-    parameters: Mutation,
-    description:
-      "Cancel your run and request Stop on its current holder when another agent holds it. The result records the Stop outcome. Stop other agents you assigned with t3_thread_interrupt (stop: true) or task_cancel for delegated tasks. Report any worker the platform could not stop." +
-      mutationDescription,
+    dependencies,
   }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
 ] as const;
 
@@ -180,8 +136,19 @@ const workspace = Effect.gen(function* () {
   return { owner, root: yield* playbookWorkspaceRoot(owner) };
 });
 
-const mutate = Effect.fn("PlaybookMcp.mutate")(function* (input: PlaybookMutation) {
-  return yield* (yield* PlaybookCrewRelay).mutate(yield* ownerScope, input);
+const withGuidance = (response: PlaybookStepResponse, withRules: boolean) => {
+  const next = runGuidance(response, withRules);
+  return next === undefined ? response : { ...response, next };
+};
+
+const mutate = Effect.fn("PlaybookMcp.mutate")(function* (
+  input: Omit<PlaybookMutation, "runId"> & { readonly runId?: string },
+) {
+  const owner = yield* ownerScope;
+  // A thread owns at most one active run, so the agent need not carry its id.
+  const runId = input.runId ?? (yield* (yield* PlaybookStore).current(owner)).runId;
+  const mutation = { ...input, runId } as PlaybookMutation;
+  return withGuidance(yield* (yield* PlaybookCrewRelay).mutate(owner, mutation), false);
 });
 
 /** A run belongs to a calling thread, so an outside agent is told to start one that runs it. */
@@ -196,78 +163,85 @@ const readsPlaybooks = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R
     handle,
   );
 
+const save = Effect.fn("PlaybookMcp.save")(function* (input: PlaybookSaveRequest) {
+  yield* ownerScope;
+  const caller = yield* readCaller();
+  const assignment = caller.caller?.agentPersonaAssignment;
+  const authorityPolicy =
+    assignment && isAgentPersonaAuthorityPolicy(assignment.authorityPolicy)
+      ? mapAgentPersonaPolicy(assignment.authorityPolicy)
+      : undefined;
+  if (
+    caller.limits.interactionMode === "plan" ||
+    (assignment &&
+      assignment.runtimeModeOverride !== "full-access" &&
+      authorityPolicy !== "workspace-write" &&
+      authorityPolicy !== "full-access")
+  )
+    return yield* playbookError(
+      "capability_denied",
+      "This agent's runtime policy cannot save playbook definitions. Use Save YAML in Settings or a writing agent.",
+    );
+  return yield* (yield* PlaybookStore).saveDefinitionFromTurn(yield* turnMessage, input);
+});
+
+const start = Effect.fn("PlaybookMcp.start")(function* (input: {
+  readonly name: string;
+  readonly client_request_id: string;
+  readonly assignee?: string;
+}) {
+  const { owner, root } = yield* workspace;
+  const message = yield* turnMessage;
+  if (message?.scheduledTaskId)
+    yield* (yield* PlaybookStore).authorizeScheduledStart(message.scheduledTaskId, input.name);
+  const response = yield* (yield* PlaybookCrewRelay).start({
+    owner,
+    root,
+    name: input.name,
+    key: input.client_request_id,
+    ...(input.assignee === undefined ? {} : { assignee: input.assignee }),
+  });
+  return withGuidance(response, true);
+});
+
+const isRead = (input: PlaybookInput) => input.action === "list" || input.action === "read";
+
 export const playbookHandlers = {
-  j5_playbook_save: runsPlaybook((input: PlaybookSaveRequest) =>
-    Effect.gen(function* () {
-      yield* ownerScope;
-      const caller = yield* readCaller();
-      const assignment = caller.caller?.agentPersonaAssignment;
-      const authorityPolicy =
-        assignment && isAgentPersonaAuthorityPolicy(assignment.authorityPolicy)
-          ? mapAgentPersonaPolicy(assignment.authorityPolicy)
-          : undefined;
-      if (
-        caller.limits.interactionMode === "plan" ||
-        (assignment &&
-          assignment.runtimeModeOverride !== "full-access" &&
-          authorityPolicy !== "workspace-write" &&
-          authorityPolicy !== "full-access")
-      )
-        return yield* playbookError(
-          "capability_denied",
-          "This agent's runtime policy cannot save playbook definitions. Use Save YAML in Settings or a writing agent.",
-        );
-      return yield* (yield* PlaybookStore).saveDefinitionFromTurn(yield* turnMessage, input);
-    }),
+  j5_playbook: McpToolAccess.either(
+    isRead,
+    readsPlaybooks((input: PlaybookInput) =>
+      Effect.gen(function* () {
+        const { root } = yield* workspace;
+        const store = yield* PlaybookStore;
+        return input.action === "read"
+          ? yield* store.read(root, input.name)
+          : yield* store.discover(root);
+      }),
+    ),
+    runsPlaybook((input: PlaybookInput) =>
+      Effect.gen(function* () {
+        if (input.action === "start") return yield* start(input);
+        if (input.action !== "save") return yield* playbookError("invalid_request", "Not a write.");
+        const { action: _action, ...request } = input;
+        return yield* save(request);
+      }),
+    ),
   ),
-  j5_playbook_list: readsPlaybooks(() =>
-    Effect.gen(function* () {
-      const { root } = yield* workspace;
-      return yield* (yield* PlaybookStore).discover(root);
-    }),
-  ),
-  j5_playbook_read: readsPlaybooks((input: typeof Read.Type) =>
-    Effect.gen(function* () {
-      const { root } = yield* workspace;
-      return yield* (yield* PlaybookStore).read(root, input.name);
-    }),
-  ),
-  j5_playbook_start: runsPlaybook((input: typeof Start.Type) =>
-    Effect.gen(function* () {
-      const { owner, root } = yield* workspace;
-      const message = yield* turnMessage;
-      if (message?.scheduledTaskId)
-        yield* (yield* PlaybookStore).authorizeScheduledStart(message.scheduledTaskId, input.name);
-      return yield* (yield* PlaybookCrewRelay).start({
-        owner,
-        root,
-        name: input.name,
-        key: input.client_request_id,
-        ...(input.assignee === undefined ? {} : { assignee: input.assignee }),
-      });
-    }),
-  ),
-  j5_playbook_current: readsPlaybooks((input: typeof Current.Type) =>
-    Effect.gen(function* () {
-      return yield* (yield* PlaybookCrewRelay).current(yield* ownerScope, input.runId);
-    }),
-  ),
-  j5_playbook_next: runsPlaybook((input: typeof Next.Type) =>
-    mutate({ ...input, operation: "next" }),
-  ),
-  j5_playbook_back: runsPlaybook((input: typeof Movement.Type) =>
-    mutate({ ...input, operation: "back" }),
-  ),
-  j5_playbook_revise: runsPlaybook((input: PlaybookReviseRequest) =>
-    mutate({ ...input, operation: "revise" }),
-  ),
-  j5_playbook_assign: runsPlaybook((input: typeof Movement.Type) =>
-    mutate({ ...input, operation: "assign" }),
-  ),
-  j5_playbook_complete: runsPlaybook((input: typeof Finish.Type) =>
-    mutate({ ...input, operation: "complete" }),
-  ),
-  j5_playbook_cancel: runsPlaybook((input: typeof Mutation.Type) =>
-    mutate({ ...input, operation: "cancel" }),
+  j5_playbook_run: McpToolAccess.either(
+    (input: PlaybookRunInput) => input.action === "current",
+    readsPlaybooks((input: PlaybookRunInput) =>
+      Effect.gen(function* () {
+        const owner = yield* ownerScope;
+        return withGuidance(yield* (yield* PlaybookCrewRelay).current(owner, input.runId), true);
+      }),
+    ),
+    runsPlaybook((input: PlaybookRunInput) =>
+      Effect.gen(function* () {
+        if (input.action === "current")
+          return yield* playbookError("invalid_request", "Not a write.");
+        const { action: operation, ...rest } = input;
+        return yield* mutate({ ...rest, operation });
+      }),
+    ),
   ),
 };
